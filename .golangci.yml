@@ -353,6 +353,9 @@ linters:
 
     misspell:
       locale: US
+      # "dialogue" is the subtitle-format term (ASS "Dialogue:" events, dialogue index).
+      ignore-rules:
+        - dialogue
 
   exclusions:
     # Anchored regexes, not directory names: `paths` matches anywhere in the

@@ -247,7 +247,7 @@ var seasonScoredFamilies = []struct {
 	family string
 	infix  []string
 }{
-	{"chromaprint:", []string{"dialogue:", "anchor:", "recap:", "displaced:", "displaced-copy:"}}, //nolint:misspell // Persisted algorithm identifier.
+	{"chromaprint:", []string{"dialogue:", "anchor:", "recap:", "displaced:", "displaced-copy:"}}, // Persisted algorithm identifier.
 	{"credits-audio:", []string{"video:"}},
 }
 
@@ -339,19 +339,19 @@ func scannerAlgorithmPriority(algorithm string) int {
 		return 24
 	case "chromaprint:v5", "chromaprint:anchor:v5", ChromaprintDisplacedAlgorithm, ChromaprintDisplacedCopyAlgorithm:
 		return 23
-	case "chromaprint:dialogue:v4": //nolint:misspell // Persisted algorithm identifier.
+	case "chromaprint:dialogue:v4": // Persisted algorithm identifier.
 		return 22
 	case "chromaprint:v4":
 		return 21
-	case "chromaprint:dialogue:v3": //nolint:misspell // Persisted algorithm identifier.
+	case "chromaprint:dialogue:v3": // Persisted algorithm identifier.
 		return 20
 	case "chromaprint:v3":
 		return 19
-	case "chromaprint:dialogue:v2": //nolint:misspell // Persisted algorithm identifier.
+	case "chromaprint:dialogue:v2": // Persisted algorithm identifier.
 		return 18
 	case "chromaprint:v2":
 		return 17
-	case "chromaprint:dialogue:v1": //nolint:misspell // Persisted algorithm identifier.
+	case "chromaprint:dialogue:v1": // Persisted algorithm identifier.
 		return 15
 	case "chromaprint:v1":
 		return 10

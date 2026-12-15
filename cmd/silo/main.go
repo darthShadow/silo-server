@@ -78,6 +78,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/directconn"
 	"github.com/Silo-Server/silo-server/internal/downloads"
 	"github.com/Silo-Server/silo-server/internal/ebooks"
+	"github.com/Silo-Server/silo-server/internal/envutil"
 	evt "github.com/Silo-Server/silo-server/internal/events"
 	"github.com/Silo-Server/silo-server/internal/extrastills"
 	"github.com/Silo-Server/silo-server/internal/historyimport"
@@ -4410,6 +4411,11 @@ func main() {
 			playback.SetRenditionKeptTracks(deps.KeptSubtitles)
 		}
 	}
+
+	// Dialogue search is off unless the operator sets the variable; the index
+	// reader needs no kept-track store, so every API server gets one.
+	deps.DialogueSearch = envutil.BoolDefault("SILO_DIALOGUE_ENABLED", false)
+	deps.DialogueIndex = keptsub.NewIndexReader(func() string { return deps.CurrentConfig().Playback.FFmpegPath })
 
 	router := api.NewRouter(deps)
 

@@ -333,7 +333,7 @@ func hasCue(format string, data []byte) bool {
 	case subtitleMuxerWebVTT, SubtitleFormatVTTV3, subtitleFormatSRT:
 		return hasTimedText(data)
 	case subtitleFormatASS:
-		return bytes.Contains(data, []byte("\nDialogue:")) //nolint:misspell // the ASS event keyword
+		return bytes.Contains(data, []byte("\nDialogue:")) // the ASS event keyword
 	}
 	return len(data) > 0
 }

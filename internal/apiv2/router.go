@@ -535,6 +535,9 @@ type Dependencies struct {
 	// CatalogItems answers item, season, and episode reads
 	// (*handlers.CatalogResourceHandler).
 	CatalogItems CatalogItemService
+	// Dialogue answers searchCatalogItemDialogue
+	// (*handlers.CatalogResourceHandler); nil while dialogue search is off.
+	Dialogue DialogueService
 	// CatalogTrailers answers the trailer capability and refresh action
 	// (*handlers.ItemsHandler).
 	CatalogTrailers CatalogTrailerService

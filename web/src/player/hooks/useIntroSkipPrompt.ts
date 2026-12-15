@@ -71,6 +71,12 @@ interface UseIntroSkipPromptOptions {
   playing: boolean;
   enabled: boolean;
   /**
+   * The line a jump from a search hit was started for, in seconds. An intro
+   * that holds it is not skipped on its own, in `always` mode, and is
+   * resolved for the playback, as a skip would resolve it.
+   */
+  holdAutoSkipFor?: number;
+  /**
    * Whether the player controls are showing. An `ask` offer that timed out
    * comes back, without a timer, while they are up and playback is still
    * inside the intro, so a viewer who missed it can still skip.
@@ -100,6 +106,7 @@ export function useIntroSkipPrompt({
   currentTime,
   playing,
   enabled,
+  holdAutoSkipFor,
   controlsVisible,
   onSeek,
 }: UseIntroSkipPromptOptions) {
@@ -318,6 +325,16 @@ export function useIntroSkipPrompt({
       return;
     }
 
+    // The viewer jumped to a line inside this intro: leave it where it is.
+    if (
+      holdAutoSkipFor !== undefined &&
+      holdAutoSkipFor >= intro.start &&
+      holdAutoSkipFor < intro.end
+    ) {
+      resolvedKeysRef.current.add(introKey);
+      return;
+    }
+
     // Start the undo clock before seeking. The resulting position update is
     // outside the range, but the undo prompt must remain available.
     startPrompt("undo", introKey);
@@ -339,7 +356,17 @@ export function useIntroSkipPrompt({
       if (!promptStillActive(activePromptRef.current, introKey, "undo")) return;
       clearPrompt();
     });
-  }, [clearPrompt, enabled, insideIntro, intro, introKey, mode, setExpiredKey, startPrompt]);
+  }, [
+    clearPrompt,
+    enabled,
+    holdAutoSkipFor,
+    insideIntro,
+    intro,
+    introKey,
+    mode,
+    setExpiredKey,
+    startPrompt,
+  ]);
   /* eslint-enable react-hooks/set-state-in-effect -- ends the playback-position exception */
 
   useEffect(

@@ -22,11 +22,6 @@ import (
 	"github.com/Silo-Server/silo-server/internal/subtitles"
 )
 
-const (
-	providerTranslated  = "translated"
-	providerTranscribed = "transcribed"
-)
-
 var (
 	// ErrEngineNotConfigured is returned when translation is requested but the
 	// engine is disabled or missing required settings.
@@ -561,7 +556,7 @@ func (s *Service) runTranscribe(ctx context.Context, job *Job) {
 		Publication: &subtitles.AIJobPublication{JobID: job.ID, Complete: job.Kind == JobKindTranscribe},
 		MediaFileID: job.MediaFileID,
 		UserID:      job.RequestedBy,
-		Provider:    providerTranscribed,
+		Provider:    subtitles.ProviderTranscribed,
 		Language:    language,
 		Format:      subtitles.FormatSRT,
 		ReleaseName: transcriptLabel,
@@ -673,7 +668,7 @@ func (s *Service) finishTranslatedTrack(
 		Publication: &subtitles.AIJobPublication{JobID: job.ID, Complete: true},
 		MediaFileID: job.MediaFileID,
 		UserID:      job.RequestedBy,
-		Provider:    providerTranslated,
+		Provider:    subtitles.ProviderTranslated,
 		Language:    job.TargetLanguage,
 		Format:      subtitles.FormatSRT,
 		ReleaseName: releaseName,

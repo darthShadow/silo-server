@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/Silo-Server/silo-server/internal/catalog"
+	"github.com/Silo-Server/silo-server/internal/dialogue"
 	"github.com/Silo-Server/silo-server/internal/imagesize"
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/userstore"
@@ -17,6 +18,7 @@ import (
 type CatalogResourceHandler struct {
 	items             *ItemsHandler
 	watchlistPromoter WatchlistItemPromoter
+	dialogue          *dialogue.Service // nil while dialogue search is off
 }
 
 // WatchlistItemPromoter moves the profile's watchlist entry for a title the

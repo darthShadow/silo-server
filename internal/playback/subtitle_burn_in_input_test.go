@@ -9,7 +9,6 @@ import (
 	"testing"
 )
 
-//nolint:misspell // ASS uses the literal Dialogue record type.
 const burnInTestASS = `[Script Info]
 ScriptType: v4.00+
 PlayResX: 320

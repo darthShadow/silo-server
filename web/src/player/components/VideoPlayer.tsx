@@ -375,6 +375,11 @@ interface VideoPlayerProps {
   credits: PlayerTimeRange | null;
   recap?: PlayerTimeRange | null;
   autoSkipRecap?: boolean;
+  /**
+   * The line a jump from a search hit was started for. The recap or intro that
+   * holds it is not auto-skipped, once: the viewer asked to hear that line.
+   */
+  lineSeconds?: number;
   preview?: PlayerTimeRange | null;
   markerSegments?: PlayerMarkerSegment[];
   canEditMarkers?: boolean;
@@ -613,6 +618,7 @@ export function VideoPlayer({
   credits,
   recap = null,
   autoSkipRecap = false,
+  lineSeconds,
   preview = null,
   markerSegments,
   canEditMarkers = true,
@@ -3008,6 +3014,7 @@ export function VideoPlayer({
     mode: roomPlaybackActive && introSkipMode === "always" ? "ask" : (introSkipMode ?? "ask"),
     intro: activeIntro,
     introKey,
+    holdAutoSkipFor: lineSeconds,
     currentTime,
     playing,
     controlsVisible,
@@ -3036,6 +3043,15 @@ export function VideoPlayer({
       return;
     }
     autoSkippedRecapKeyRef.current = recapKey;
+    // The recap that holds the line a search hit jumped to stays: the key is
+    // spent, as a skip would spend it, so it is not skipped later either.
+    if (
+      lineSeconds !== undefined &&
+      lineSeconds >= activeRecap.start &&
+      lineSeconds < activeRecap.end
+    ) {
+      return;
+    }
     handlePlayerSeek(activeRecap.end);
   }, [
     activeFileId,
@@ -3045,6 +3061,7 @@ export function VideoPlayer({
     handlePlayerSeek,
     isPlayerReady,
     activeRecap,
+    lineSeconds,
     roomPlaybackActive,
     sessionId,
   ]);

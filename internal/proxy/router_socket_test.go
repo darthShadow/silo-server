@@ -448,7 +448,6 @@ func TestMountedProxyRouterMetersEncodedSubtitleBytes(t *testing.T) {
 		t.Fatal(err)
 	}
 	assPath := filepath.Join(dir, "sub.ass")
-	//nolint:misspell // ASS uses the literal Dialogue record type.
 	assText := "[Script Info]\nScriptType: v4.00+\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,Hello\n"
 	if err := os.WriteFile(assPath, []byte(assText), 0o600); err != nil {
 		t.Fatal(err)

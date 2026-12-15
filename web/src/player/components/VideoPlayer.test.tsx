@@ -2335,3 +2335,109 @@ describe("VideoPlayer buffering summary", () => {
     expect(stalls).toEqual({ stall_count: 0, stall_total_ms: 0 });
   });
 });
+
+describe("VideoPlayer recap auto-skip", () => {
+  const recap = { start: 100, end: 160 };
+  // The player reports each seek it takes to its host through onSeek.
+  const onSeek = vi.fn();
+
+  beforeEach(() => {
+    onSeek.mockClear();
+    controls.current = null;
+    hlsJS.supported = false;
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+    vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  // Plays a file with auto-skip recap on until its first frame, then moves the
+  // playhead to `at` and reports it, as playback does. A seek the player makes
+  // is reported to `onSeek`.
+  async function playTo(at: number, overrides: Partial<Parameters<typeof VideoPlayer>[0]> = {}) {
+    const rendered = renderPlayer({ recap, autoSkipRecap: true, onSeek, ...overrides });
+    const video = rendered.container.querySelector("video")!;
+    await waitFor(() => expect(video.src).not.toBe(""));
+    fireEvent.loadedMetadata(video);
+    fireFrameTimeUpdate(video);
+    fireEvent.playing(video);
+    onSeek.mockClear();
+    video.currentTime = at;
+    fireFrameTimeUpdate(video);
+    return video;
+  }
+
+  it("skips a recap that playback runs into", async () => {
+    await playTo(101);
+
+    expect(onSeek).toHaveBeenCalledExactlyOnceWith(recap.end);
+  });
+
+  it("does not skip the recap a search hit's line is in, though the jump starts before it", async () => {
+    // The jump starts two seconds before the line, as Play does, and the line
+    // is in the recap: playback runs into the recap and stays in it.
+    const video = await playTo(98, { initialPosition: 98, lineSeconds: 100.5 });
+    video.currentTime = 101;
+    fireFrameTimeUpdate(video);
+
+    expect(onSeek).not.toHaveBeenCalled();
+  });
+
+  it("still skips a recap that a search hit's line is not in", async () => {
+    await playTo(101, { initialPosition: 20, lineSeconds: 22 });
+
+    expect(onSeek).toHaveBeenCalledExactlyOnceWith(recap.end);
+  });
+});
+
+describe("VideoPlayer intro auto-skip", () => {
+  const intro = { start: 100, end: 160 };
+  // The player reports each seek it takes to its host through onSeek.
+  const onSeek = vi.fn();
+
+  beforeEach(() => {
+    onSeek.mockClear();
+    controls.current = null;
+    hlsJS.supported = false;
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+    vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  // Plays a file whose profile skips intros on its own until the first frame,
+  // then moves the playhead to `at` and reports it, as playback does.
+  async function playTo(at: number, overrides: Partial<Parameters<typeof VideoPlayer>[0]> = {}) {
+    const rendered = renderPlayer({ intro, introSkipMode: "always", onSeek, ...overrides });
+    const video = rendered.container.querySelector("video")!;
+    await waitFor(() => expect(video.src).not.toBe(""));
+    fireEvent.loadedMetadata(video);
+    fireFrameTimeUpdate(video);
+    fireEvent.playing(video);
+    onSeek.mockClear();
+    video.currentTime = at;
+    fireFrameTimeUpdate(video);
+  }
+
+  it("skips an intro that playback runs into", async () => {
+    await playTo(101);
+
+    expect(onSeek).toHaveBeenCalledExactlyOnceWith(intro.end);
+  });
+
+  it("does not skip the intro the line a search hit jumped to is in", async () => {
+    await playTo(101, { lineSeconds: 100.5 });
+
+    expect(onSeek).not.toHaveBeenCalled();
+  });
+});

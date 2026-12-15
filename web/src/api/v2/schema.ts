@@ -9768,6 +9768,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v2/catalog/items/{id}/dialogue": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Find the lines of a show or movie where a phrase is spoken. */
+    get: operations["searchCatalogItemDialogue"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v2/catalog/items/{id}/episodes": {
     parameters: {
       query?: never;
@@ -31956,6 +31973,8 @@ export interface components {
       allowed: boolean;
       /** @description searchCatalogBoxSets, getCatalogBoxSet and getCatalogItemBoxSet answer; listUserLibraries reports which libraries have box sets on */
       box_sets?: boolean;
+      /** @description searchCatalogItemDialogue answers: exact lines of dialogue in one show or movie, each with the moment it is spoken */
+      dialogue_search?: boolean;
       /** @description Rule groups in catalog queries, sections, and Smart collections accept the title, decade, runtime, rating_tmdb, rating_rt_critic, rating_rt_audience, latest_episode_added, and last_air_date fields, the not_contains, begins_with, and ends_with operators on title, and not_in_last on date fields */
       extended_query_rules?: boolean;
       /** @description searchCatalogFacet accepts library_ids and answers values and values_has_more: ranked values with title counts that match word starts, and the most common values for an empty q */
@@ -33673,6 +33692,127 @@ export interface components {
        * @description JSON manifest file, first part; at most 65536 bytes.
        */
       manifest: string;
+    };
+    DialogueFileCounts: {
+      /**
+       * Format: int64
+       * @description Files not queued because this server's build queue is full
+       */
+      busy: number;
+      /**
+       * Format: int64
+       * @description Files whose subtitles could not be read; the server tries again later
+       */
+      failed: number;
+      /**
+       * Format: int64
+       * @description Files with no text subtitles in the language
+       */
+      no_subtitles: number;
+      /**
+       * Format: int64
+       * @description Files whose subtitles are being read; ask again soon
+       */
+      preparing: number;
+      /**
+       * Format: int64
+       * @description Files searched or searchable now
+       */
+      ready: number;
+    };
+    DialogueHit: {
+      /**
+       * @description The movie's or the episode's content id
+       * @example episode:example-s03e15
+       */
+      content_id: string;
+      /**
+       * Format: double
+       * @description When the matched line goes away
+       * @example 1125
+       */
+      end_seconds: number;
+      /**
+       * Format: int64
+       * @description The episode's number; absent for a movie
+       */
+      episode_number?: number;
+      /**
+       * @description The file the line is in; play it with allow_alternate_versions false to hear this line
+       * @example 48213
+       */
+      file_id: string;
+      /** @description Up to three lines: the one before the match, the match and the one after */
+      lines: components["schemas"]["DialogueLine"][];
+      /**
+       * Format: int64
+       * @description The part of a multi-part movie
+       */
+      presentation_part_index?: number;
+      /**
+       * Format: int64
+       * @description The episode's season; absent for a movie
+       */
+      season_number?: number;
+      /**
+       * Format: double
+       * @description When the matched line appears, in seconds from the start of the video
+       * @example 1122.4
+       */
+      start_seconds: number;
+      /**
+       * @description The episode's title; absent for a movie
+       * @example Episode title
+       */
+      title?: string;
+      /** @description The profile's watch state of this movie or episode */
+      user_data?: components["schemas"]["WatchRollup"];
+      /**
+       * @description Names the version when the title has more than one playable file for this movie or episode
+       * @example Extended
+       */
+      version_name?: string;
+    };
+    DialogueLine: {
+      /**
+       * Format: double
+       * @description When the line goes away
+       * @example 1122.1
+       */
+      end_seconds: number;
+      /** @description Whether the phrase starts in this line */
+      matched: boolean;
+      /**
+       * Format: double
+       * @description When the line appears, in seconds from the start of the video
+       * @example 1119.8
+       */
+      start_seconds: number;
+      /**
+       * @description The line as subtitles show it, markup removed
+       * @example So that's it, we're broken up?
+       */
+      text: string;
+    };
+    DialogueSearch: {
+      files: components["schemas"]["DialogueFileCounts"];
+      /** @description The page's items; empty, never null */
+      items: components["schemas"]["DialogueHit"][];
+      /**
+       * @description The subtitle language searched, as a BCP 47 tag
+       * @example en
+       */
+      language: string;
+      /**
+       * @description The subtitle languages the title has, as BCP 47 tags
+       * @example [
+       *       "en",
+       *       "es"
+       *     ]
+       */
+      languages: string[];
+      /** @description Cursor state; absent for bounded unpaginated collections */
+      page?: components["schemas"]["PageInfo"];
     };
     DirectConnectionConfirmation: {
       /** @description That node's discovery key at the pong */
@@ -129866,6 +130006,135 @@ export interface operations {
       };
       /** @description Not Acceptable */
       406: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unprocessable Entity */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Too Many Requests */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Internal Server Error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Service Unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  searchCatalogItemDialogue: {
+    parameters: {
+      query: {
+        /** @description Opaque cursor from page.next_cursor */
+        cursor?: string;
+        /** @description BCP 47 tag of the subtitle language to search; absent searches the profile's subtitle language where the title has it, else the title's original language, else the language most files have */
+        language?: string;
+        /** @description The library the title is being viewed in */
+        library_id?: string;
+        /** @description Page size; default 20, maximum 50 */
+        limit?: number;
+        /** @description The line to find: 1 to 200 characters, at least 3 letters or digits (2 for Han, Hiragana and Katakana) once case, accents and punctuation are set aside */
+        q: string;
+      };
+      header: {
+        /** @description The household profile acting for this request; it must belong to the authenticated account. */
+        "X-Profile-Id": string;
+        /** @description Verification proof for a PIN-locked profile, issued by POST /api/v2/profiles/{id}/verify-pin; required only when the declared profile is locked */
+        "X-Profile-Token"?: string;
+      };
+      path: {
+        /** @description Movie, series or episode content id */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["DialogueSearch"];
+        };
+      };
+      /** @description Bad Request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not Acceptable */
+      406: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Conflict */
+      409: {
         headers: {
           [name: string]: unknown;
         };

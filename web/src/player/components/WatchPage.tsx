@@ -197,6 +197,7 @@ function WatchPagePlayer({
   subtitles,
   initialPosition,
   forceInitialPosition,
+  lineSeconds,
   qualityPreference,
   maxBitrateKbps,
   networkTier,
@@ -274,7 +275,6 @@ function WatchPagePlayer({
     networkTier,
     preparation,
   );
-
   const fallbackHandledRef = useRef<string | null>(null);
   const [pendingFallbackKey, setPendingFallbackKey] = useState<string | null>(null);
   const fallbackRoom = watchTogetherConnection.room;
@@ -328,7 +328,6 @@ function WatchPagePlayer({
     fileId,
     watchTogetherConnection.connectionState,
   ]);
-
   const initialSubtitleErrorKeyRef = useRef<string | null>(null);
   useEffect(() => {
     if (!session.initialSubtitleError || !session.playbackAttemptId) return;
@@ -733,6 +732,7 @@ function WatchPagePlayer({
       credits={activeMarkers.credits}
       recap={activeMarkers.recap}
       autoSkipRecap={autoSkipRecap}
+      lineSeconds={lineSeconds}
       preview={activeMarkers.preview}
       markerSegments={selectedVersion?.marker_segments}
       canEditMarkers={canEditMarkers}

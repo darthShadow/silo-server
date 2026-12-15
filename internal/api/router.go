@@ -44,6 +44,7 @@ import (
 	"github.com/Silo-Server/silo-server/internal/config"
 	"github.com/Silo-Server/silo-server/internal/demomode"
 	"github.com/Silo-Server/silo-server/internal/diagnostics"
+	"github.com/Silo-Server/silo-server/internal/dialogue"
 	"github.com/Silo-Server/silo-server/internal/directconn"
 	"github.com/Silo-Server/silo-server/internal/downloads"
 	evt "github.com/Silo-Server/silo-server/internal/events"
@@ -286,6 +287,8 @@ type Dependencies struct {
 	TrickplayAdmin    *trickplay.Admin               // seek preview status and regeneration for administrators (nil when not configured)
 	KeptSubtitles     *keptsub.Store                 // embedded subtitle tracks kept in the assets store, read before demuxing a source (nil without a database or blob storage)
 	SubtitlePrefetch  *keptsub.Prefetcher            // reads the subtitle tracks a playback will likely want, at playback start (nil without KeptSubtitles)
+	DialogueSearch    bool                           // SILO_DIALOGUE_ENABLED, read once at startup: builds and searches dialogue transcripts on this node
+	DialogueIndex     *keptsub.IndexReader           // reads embedded subtitle tracks for dialogue transcripts without a kept-track store (set on every API server)
 	LibraryMonitoring apiv2.LibraryMonitoringService // real-time monitoring status for the v2 admin read (may be nil)
 	ActivityLogWriter activitylog.Writer
 	// ProfileEditsWaker tells an account's apps that a profile from its
@@ -447,6 +450,33 @@ type Dependencies struct {
 // Using an interface avoids a direct import of the abs sub-package from router.go.
 type absHandler interface {
 	Mount(r chi.Router)
+}
+
+// newDialogueService builds this node's dialogue index: the builder that
+// reads subtitle sources into transcripts, its queue of at most 512 files and
+// the search service. The queue's workers live as long as the server. A
+// source the server has no reader for (no kept-track store, no subtitle
+// manager) is left out and counts as a failed source when a file needs it.
+func newDialogueService(deps *Dependencies, repo *subtitles.PgRepository, manager *subtitles.Manager) *dialogue.Service {
+	store := dialogue.NewStore(deps.DB)
+	lister := &dialogue.Lister{Reads: repo}
+	cfg := dialogue.BuilderConfig{
+		Node:       deps.NodeID,
+		Store:      store,
+		Lister:     lister,
+		FFmpegPath: func() string { return deps.CurrentConfig().Playback.FFmpegPath },
+	}
+	if deps.KeptSubtitles != nil {
+		cfg.Kept = deps.KeptSubtitles
+	}
+	if deps.DialogueIndex != nil {
+		cfg.Index = deps.DialogueIndex
+	}
+	if manager != nil {
+		cfg.Downloads = manager
+	}
+	queue := dialogue.NewNodeQueue(deps.AppContext, dialogue.NewBuilder(cfg))
+	return dialogue.NewService(store, lister, queue)
 }
 
 // CurrentConfig returns the live config when hot reload is wired, falling
@@ -2226,6 +2256,15 @@ func newChiRouter(deps Dependencies) chi.Router {
 		adminSubtitleHandler.SetDownloadedSubtitleDeps(deps.DB, subtitleManager)
 	}
 
+	// Dialogue search builds, stores and reads transcripts only when the
+	// operator turned it on; off, nothing below runs and the v2 operation
+	// answers 409.
+	dialogueOn := false
+	if deps.DialogueSearch && catalogResourceHandler != nil && subtitleRepo != nil && deps.DB != nil {
+		catalogResourceHandler.SetDialogue(newDialogueService(&deps, subtitleRepo, subtitleManager))
+		dialogueOn = true
+	}
+
 	// Build the AI subtitle handler (on-demand translation). Generated tracks are
 	// stored as ordinary downloaded subtitles, so they reach every client through
 	// the existing subtitle pipeline with no client changes.
@@ -3560,6 +3599,9 @@ func newChiRouter(deps Dependencies) chi.Router {
 	}
 	if catalogResourceHandler != nil {
 		v2deps.CatalogItems = catalogResourceHandler
+	}
+	if dialogueOn {
+		v2deps.Dialogue = catalogResourceHandler
 	}
 	if shuffleService != nil {
 		v2deps.Shuffles = shuffleService

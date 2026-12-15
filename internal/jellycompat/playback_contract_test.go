@@ -428,7 +428,7 @@ func TestSubtitleResponsesStateContentLength(t *testing.T) {
 		m, s := i*2/60, i*2%60
 		fmt.Fprintf(&srt, "%d\n00:%02d:%02d,000 --> 00:%02d:%02d,500\nLine %d of a subtitle long enough to outgrow the buffer\n\n", i+1, m, s, m, s, i)
 		fmt.Fprintf(&vtt, "00:%02d:%02d.000 --> 00:%02d:%02d.500\nLine %d of a subtitle long enough to outgrow the buffer\n\n", m, s, m, s, i)
-		fmt.Fprintf(&ass, "Dialogue: 0,0:%02d:%02d.00,0:%02d:%02d.50,Default,,0,0,0,,Line %d of a subtitle long enough to outgrow the buffer\n", m, s, m, s, i) //nolint:misspell // ASS event keyword
+		fmt.Fprintf(&ass, "Dialogue: 0,0:%02d:%02d.00,0:%02d:%02d.50,Default,,0,0,0,,Line %d of a subtitle long enough to outgrow the buffer\n", m, s, m, s, i) // ASS event keyword
 	}
 	// Past the 8 MiB the compressor holds to state an encoded length.
 	longVTT := "WEBVTT\n\n" + strings.Repeat("00:00:01.000 --> 00:00:02.000\nA line of a long subtitle track\n\n", 160_000)

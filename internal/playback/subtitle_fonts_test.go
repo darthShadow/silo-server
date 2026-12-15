@@ -208,8 +208,6 @@ func TestASSScriptFontNames(t *testing.T) {
 // file's subtitle streams: each track's styles come from its own header in
 // the source's index, and its \fn overrides once the subtitle cache holds the
 // extracted track.
-//
-//nolint:misspell // ASS uses the literal Dialogue record type.
 func TestSubtitleScriptFontsReadsSelectedTrack(t *testing.T) {
 	ffmpeg, err := exec.LookPath("ffmpeg")
 	if err != nil {
@@ -302,8 +300,6 @@ func TestFontNamesBoundsCraftedCollection(t *testing.T) {
 // it must stay bounded: a bundle holds 32 fonts, so a few hundred families is
 // ample, and comparing each attachment's names against every family of an
 // unbounded list would keep the request busy long past its deadline.
-//
-//nolint:misspell // ASS uses the literal Dialogue record type.
 func TestASSScriptFontNamesBoundsDistinctNames(t *testing.T) {
 	var script strings.Builder
 	script.WriteString("[Events]\n")

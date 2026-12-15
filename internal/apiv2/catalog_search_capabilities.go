@@ -20,6 +20,7 @@ type CatalogSearchCapabilities struct {
 	LetterIndex           bool   `json:"letter_index,omitzero" doc:"queryCatalogLetters answers how many titles of a title-ordered query-source browse file under each letter and where each letter's first title sits, for an alphabetical jump bar"`
 	BoxSets               bool   `json:"box_sets,omitzero" doc:"searchCatalogBoxSets, getCatalogBoxSet and getCatalogItemBoxSet answer; listUserLibraries reports which libraries have box sets on"`
 	ItemCollections       bool   `json:"item_collections,omitzero" doc:"listCatalogItemCollections answers the collections a title's page lists under \"Also in\""`
+	DialogueSearch        bool   `json:"dialogue_search,omitzero" doc:"searchCatalogItemDialogue answers: exact lines of dialogue in one show or movie, each with the moment it is spoken"`
 	Provider              string `json:"provider,omitempty" enum:"postgres,meilisearch"`
 	ResultWindowLimit     int    `json:"result_window_limit,omitzero" doc:"Maximum candidates in a Meilisearch ranked window; absent for PostgreSQL live queries"`
 	SessionTTLSeconds     int    `json:"session_ttl_seconds,omitzero" doc:"Fixed Meilisearch ranking-session lifetime; requests do not extend it"`
@@ -63,6 +64,7 @@ func registerCatalogSearchCapabilities(reg *Registry) {
 				LetterIndex:        true,
 				BoxSets:            reg.deps.BoxSets != nil,
 				ItemCollections:    reg.deps.ItemCollections != nil && reg.deps.CatalogAccess != nil,
+				DialogueSearch:     reg.deps.Dialogue != nil && reg.deps.CatalogAccess != nil,
 				ResultWindowLimit:  result.ResultWindowLimit, SessionTTLSeconds: result.SessionTTLSeconds, MaxSessionsPerAccount: result.MaxSessionsPerAccount,
 			}}, nil
 		})

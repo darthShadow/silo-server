@@ -73,9 +73,9 @@ Style: Top,Georgia,22,&H0000FFFF,&H000000FF,&H00101010,&H00000000,-1,0,0,0,100,1
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 ` +
-		"Dialogue: 0,0:00:01.00,0:00:03.50,Default,,0,0,0,,{\\i1}Styled{\\i0} line\n" + //nolint:misspell // ASS event keyword
-		"Dialogue: 1,0:00:01.50,0:00:08.00,Top,Sign,0,0,0,,{\\pos(320,30)}A long sign\n" + //nolint:misspell // ASS event keyword
-		"Dialogue: 0,0:00:05.25,0:00:06.75,Default,,0,0,0,,Later\n" //nolint:misspell // ASS event keyword
+		"Dialogue: 0,0:00:01.00,0:00:03.50,Default,,0,0,0,,{\\i1}Styled{\\i0} line\n" + // ASS event keyword
+		"Dialogue: 1,0:00:01.50,0:00:08.00,Top,Sign,0,0,0,,{\\pos(320,30)}A long sign\n" + // ASS event keyword
+		"Dialogue: 0,0:00:05.25,0:00:06.75,Default,,0,0,0,,Later\n" // ASS event keyword
 )
 
 // ffmpegFixture writes a small file with video, audio, two SubRip tracks

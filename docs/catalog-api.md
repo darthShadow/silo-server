@@ -1394,6 +1394,50 @@ empty, never null.
 episode or season ID. The Jellyfin surface's `GET /Items/{id}/Collections` lists server
 collections only (see the Jellyfin compatibility notes).
 
+## Dialogue search
+
+`GET /api/v2/catalog/items/{id}/dialogue?q=` (`searchCatalogItemDialogue`) finds the lines of a
+movie, a series or an episode where a phrase is spoken, each with the moment it is spoken.
+`getCatalogSearchCapabilities` reports `dialogue_search: true` on a server where the operator turned
+it on (`SILO_DIALOGUE_ENABLED`); on any other server the field is absent and the operation
+answers `409 capability_disabled`. Clients check the field before offering the search. How the
+transcripts are built and searched is in [dialogue search](architecture/dialogue-search.md).
+
+| Parameter | Meaning |
+|---|---|
+| `id` (path) | A movie, series or episode content ID. A season, an extra or any other item type answers `422`; a synthetic season ID answers `404` |
+| `q` | The phrase, 1-200 characters, with at least 3 letters or digits (2 Han, Hiragana or Katakana characters) once case, accents and punctuation are set aside. Otherwise `422` at `query.q` with code `out_of_range` |
+| `language` | Optional BCP 47 tag of the subtitle language, canonicalized and reduced to its language and script (`en-US` searches `en`; `zh-Hant` stays apart from `zh-Hans`); an unknown tag answers `422`. Absent: the profile's subtitle language where the title has it, else the title's original language, else the language most files have |
+| `library_id` | Optional, as on `getCatalogItem`: a library that does not hold the title answers as if none were sent |
+| `limit` | 1-50, default 20 |
+| `cursor` | Opaque, from `page.next_cursor` |
+
+`items` holds the hits in episode order. A hit has `content_id` (the movie or the episode), `file_id`,
+`season_number`, `episode_number` and `title` (episodes only), `version_name` (only when the title
+has more than one playable file for that movie or episode), `presentation_part_index` (only for a
+part of a multi-part movie), `start_seconds` and `end_seconds` of the matched line, `user_data` (the
+profile's watch state of that movie or episode, the same `WatchRollup` episodes carry), and up to
+three `lines`, the matched one marked `matched: true`. Times are seconds with millisecond precision
+and IDs are strings. A client that plays a hit opens `file_id` at `start_seconds` and keeps the
+version pinned (`allow_alternate_versions: false`).
+
+The body also has `language` (the language searched, without its region), `languages` (the languages the title has
+subtitles in, without regions) and `files`, which counts the title's playable files by what the search found:
+`ready`, `preparing`, `busy` (not queued because this server's build queue is full),
+`no_subtitles` and `failed`. A first search of a title reads subtitles as it goes: while
+`files.preparing` is above zero the client asks again, with the same parameters, every few
+seconds, because a cursor never goes back to a file that became ready behind it. A page may be
+empty and still carry a `next_cursor`.
+
+A cursor holds for the profile, access policy, playback quality ceiling, title, phrase, language
+and page size it was made under; any other use answers `400 invalid_cursor`. Other answers: `404` for
+a title that is missing or that the viewer cannot see, `503 dependency_unavailable` when cursor
+signing is not configured (after the `404` check) or when this server's build queue is full and
+nothing is ready, with `Retry-After: 30`. The search reads only files the viewer may play: a file
+in a library the profile cannot open, above its quality ceiling, or whose probe failed is never
+searched, counted or built. Hit lines are the subtitle text in every response; a client that hides
+spoilers uses `user_data`.
+
 ## History ordering
 
 History defaults to chronological watch-event order. Explicit `date_viewed`

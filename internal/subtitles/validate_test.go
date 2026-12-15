@@ -64,7 +64,7 @@ func TestManagerUploadRejectsUnreadableContentBeforeStoring(t *testing.T) {
 
 func TestValidateSubtitleContentBoundsHugeASSFormat(t *testing.T) {
 	format := "Format: Start, End, " + strings.Repeat("X, ", 100_000) + "Text\n"
-	data := []byte("[Events]\n" + format + strings.Repeat("Dialogue: 0,0:00:01.00\n", 1_000)) //nolint:misspell // ASS event keyword
+	data := []byte("[Events]\n" + format + strings.Repeat("Dialogue: 0,0:00:01.00\n", 1_000)) // ASS event keyword
 	var stats runtime.MemStats
 	runtime.ReadMemStats(&stats)
 	before := stats.TotalAlloc

@@ -326,6 +326,8 @@ export interface WatchPageProps {
   subtitles: PlayerSubtitleInfo[];
   initialPosition?: number;
   forceInitialPosition?: boolean;
+  /** The line a jump was started for; the recap or intro holding it is not auto-skipped. */
+  lineSeconds?: number;
   qualityPreference?: string | null;
   /** Bandwidth cap in kbps from playback.max_bitrate_kbps; null/undefined is uncapped. */
   maxBitrateKbps?: number | null;

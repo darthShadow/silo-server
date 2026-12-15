@@ -2105,10 +2105,22 @@
       "value": "\u200F\u202ESkip Recap\u202C"
     }
   ],
+  "player.error.damagedVideo": [
+    {
+      "type": 0,
+      "value": "\u200F\u202EThis video file appears to be damaged. Try another version or report the problem to your server administrator.\u202C"
+    }
+  ],
   "player.goBack": [
     {
       "type": 0,
       "value": "\u200F\u202EGo Back\u202C"
+    }
+  ],
+  "player.notice.skippedDamage": [
+    {
+      "type": 0,
+      "value": "\u200F\u202ESkipped a damaged section of the video.\u202C"
     }
   ],
   "player.scrubber.endsAt": [
@@ -125645,6 +125657,260 @@
     {
       "type": 0,
       "value": "\u200F\u202EWriters\u202C"
+    }
+  ],
+  "web.detail.dialogueSearch.busy": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "\u200F\u202ESilo is busy, so \u202C"
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": "\u202E video wasn’t searched. Try again in a few minutes.\u202C"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 0,
+              "value": "\u200F\u202ESilo is busy, so \u202C"
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": "\u202E videos weren’t searched. Try again in a few minutes.\u202C"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.detail.dialogueSearch.error": [
+    {
+      "type": 0,
+      "value": "\u200F\u202EDialogue search isn’t available right now.\u202C"
+    }
+  ],
+  "web.detail.dialogueSearch.failed": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "\u200F"
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": "\u202E video couldn’t be read. Silo will try again later.\u202C"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 0,
+              "value": "\u200F"
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": "\u202E videos couldn’t be read. Silo will try again later.\u202C"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.detail.dialogueSearch.hiddenLine": [
+    {
+      "type": 0,
+      "value": "\u200F\u202ELine hidden: you haven’t watched this episode.\u202C"
+    }
+  ],
+  "web.detail.dialogueSearch.label": [
+    {
+      "type": 0,
+      "value": "\u200F\u202EFind a line\u202C"
+    }
+  ],
+  "web.detail.dialogueSearch.languagePicker": [
+    {
+      "type": 0,
+      "value": "\u200F\u202ESearch in\u202C"
+    }
+  ],
+  "web.detail.dialogueSearch.noHits": [
+    {
+      "type": 0,
+      "value": "\u200F\u202ENo lines match.\u202C"
+    }
+  ],
+  "web.detail.dialogueSearch.noHitsYet": [
+    {
+      "type": 0,
+      "value": "\u200F\u202ENo lines match in the videos searched so far.\u202C"
+    }
+  ],
+  "web.detail.dialogueSearch.noSubtitles": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "\u200F"
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": "\u202E video has no \u202C"
+            },
+            {
+              "type": 1,
+              "value": "language"
+            },
+            {
+              "type": 0,
+              "value": "\u202E subtitles and wasn’t searched.\u202C"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 0,
+              "value": "\u200F"
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": "\u202E videos have no \u202C"
+            },
+            {
+              "type": 1,
+              "value": "language"
+            },
+            {
+              "type": 0,
+              "value": "\u202E subtitles and weren’t searched.\u202C"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.detail.dialogueSearch.part": [
+    {
+      "type": 0,
+      "value": "\u200F\u202EPart \u202C"
+    },
+    {
+      "type": 1,
+      "value": "part"
+    }
+  ],
+  "web.detail.dialogueSearch.placeholder": [
+    {
+      "type": 0,
+      "value": "\u200F\u202EFind a line of dialogue\u202C"
+    }
+  ],
+  "web.detail.dialogueSearch.reading": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "\u200F\u202EReading subtitles for \u202C"
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": "\u202E more video…\u202C"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 0,
+              "value": "\u200F\u202EReading subtitles for \u202C"
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": "\u202E more videos…\u202C"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.detail.dialogueSearch.revealLine": [
+    {
+      "type": 0,
+      "value": "\u200F\u202EShow line\u202C"
+    }
+  ],
+  "web.detail.dialogueSearch.showMore": [
+    {
+      "type": 0,
+      "value": "\u200F\u202EShow more\u202C"
+    }
+  ],
+  "web.detail.dialogueSearch.tooShort": [
+    {
+      "type": 0,
+      "value": "\u200F\u202EType a few more characters.\u202C"
     }
   ],
   "web.detail.duration.hoursMinutes": [

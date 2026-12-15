@@ -146,7 +146,7 @@ func TestChapterAfterRecapCannotChooseAProviderTiming(t *testing.T) {
 
 func TestChromaprintV5SupersedesV4AndYieldsToVersionCopy(t *testing.T) {
 	v4 := SegmentPayload{Source: models.MarkerSourceScanner, Algorithm: "chromaprint:v4", Confidence: new(0.90), Start: new(10.0), End: new(60.0)}
-	v4Sub := SegmentPayload{Source: models.MarkerSourceScanner, Algorithm: "chromaprint:dialogue:v4", Confidence: new(0.90), Start: new(10.0), End: new(60.0)} //nolint:misspell // Persisted algorithm identifier.
+	v4Sub := SegmentPayload{Source: models.MarkerSourceScanner, Algorithm: "chromaprint:dialogue:v4", Confidence: new(0.90), Start: new(10.0), End: new(60.0)} // Persisted algorithm identifier.
 	v5 := SegmentPayload{Source: models.MarkerSourceScanner, Algorithm: "chromaprint:v5", Confidence: new(0.65), Start: new(11.0), End: new(59.0)}
 	// Lower confidence than v5, so only its rank keeps the version copy.
 	vcopy := SegmentPayload{Source: models.MarkerSourceScanner, Algorithm: "episode-version-copy:v1", Confidence: new(0.60), Start: new(10.0), End: new(60.0)}
@@ -155,7 +155,7 @@ func TestChromaprintV5SupersedesV4AndYieldsToVersionCopy(t *testing.T) {
 		t.Fatal("chromaprint:v5 must replace chromaprint:v4")
 	}
 	if !CanWriteMarkerUpdate(v4Sub, v5, nil) {
-		t.Fatal("chromaprint:v5 must replace chromaprint:dialogue:v4") //nolint:misspell // Persisted algorithm identifier.
+		t.Fatal("chromaprint:v5 must replace chromaprint:dialogue:v4") // Persisted algorithm identifier.
 	}
 	if CanWriteMarkerUpdate(vcopy, v5, nil) {
 		t.Fatal("chromaprint:v5 must not replace episode-version-copy:v1")

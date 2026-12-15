@@ -323,7 +323,7 @@ func assSection(line []byte) (string, bool) {
 }
 
 // assDisplayedEventKey is the ASS/SSA event line key for displayed events.
-const assDisplayedEventKey = "Dialogue:" //nolint:misspell // ASS keyword
+const assDisplayedEventKey = "Dialogue:" // ASS keyword
 
 // assEventBody returns the field list of a displayed or Comment event line and
 // whether the event is displayed.

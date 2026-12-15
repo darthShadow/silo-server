@@ -2534,3 +2534,24 @@
 ./internal/userstore/pgstore TestPartyHistoryAndProfileRemovalDB
 ./internal/watchtogether TestPartyHistoryRemovalOrdersPendingCheckpointPG
 ./internal/watchtogether TestPendingSQLiteRemovalCannotResurfacePG
+
+# The dialogue transcript store: a failed rebuild backs off on every node, one node holds a build, and payloads come back in the order asked.
+./internal/dialogue TestDialogueStoreBackoffAndLeaseDB
+
+# The dialogue index's two batch reads of sources: downloaded subtitles of several files, and sidecar corrections by file and content hash, each returning only what was asked.
+./internal/dialogue TestSourceReadsDB
+
+# A build inside a failed file's backoff reads nothing and leaves the failure count alone, a build never takes another node's live lease over a source that already failed, and the search's "missing" test agrees with the claim statement on every row state.
+./internal/dialogue TestEnsureHonorsBackoffOfAFailedRowDB
+./internal/dialogue TestEnsureLeavesALiveLeaseOfASkippedSourceAloneDB
+./internal/dialogue TestClassifyAgreesWithClaimDB
+
+# Two servers at different payload versions share the dialogue transcript table, and no sequence of their claims, completions and failures leaves an older-version row over a newer one.
+./internal/dialogue TestNoWriterDowngradesANewerRowDB
+
+# Dialogue search shows a profile only lines from files it may play: a hidden title, a denied library, a quality ceiling and a probe-rejected file never reach a hit, a count or a build, and a cursor holds only for the profile, policy and ceiling it was made under.
+./internal/apiv2 TestDialogueSearchAccessDB
+
+# A file a fetcher lists twice is one file in a search's hits and counts, and a title with nothing ready whose missing file a full build queue refuses answers 503 with Retry-After 30.
+./internal/apiv2 TestDialogueSearchCountsARepeatedFileOnceDB
+./internal/apiv2 TestDialogueSearchAsksToRetryWhenTheQueueIsFullDB

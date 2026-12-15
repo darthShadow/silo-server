@@ -326,7 +326,7 @@ func TestRunTranscribeTranslateStreamingFailureStoresTranscript(t *testing.T) {
 	if traceIndex(trace, "transcribe:2") < 0 {
 		t.Fatalf("ASR did not continue through final chunk after translate failure: %v", trace)
 	}
-	if len(store.stored) != 1 || store.stored[0].Provider != providerTranscribed {
+	if len(store.stored) != 1 || store.stored[0].Provider != subtitles.ProviderTranscribed {
 		t.Fatalf("stored subtitles = %#v, want transcript only", store.stored)
 	}
 	if len(repo.failures) != 1 || repo.failures[0].status != JobStatusFailed {

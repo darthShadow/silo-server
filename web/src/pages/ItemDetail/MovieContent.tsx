@@ -24,6 +24,7 @@ import DetailLayout, { DetailSection } from "./DetailLayout";
 import { useOnViewTranslation } from "@/hooks/useOnViewTranslation";
 import MetadataBadges from "./components/MetadataBadges";
 import TrailersSection from "./components/TrailersSection";
+import DialogueSearch from "./components/DialogueSearch";
 import ExtrasSection from "./components/ExtrasSection";
 import QualityBadges from "./components/QualityBadges";
 import ScoreRow from "./components/ScoreRow";
@@ -441,6 +442,8 @@ export default function MovieContent({
         </>
       }
     >
+      <DialogueSearch key={item.content_id} contentId={item.content_id} libraryId={libraryId} />
+
       {((item.cast?.length ?? 0) > 0 || crewGroups.some((g) => g.members.length > 0)) && (
         <DetailSection title={t("web.detail.sections.castAndCrew")}>
           <CastCarousel cast={item.cast ?? []} crewGroups={crewGroups} limit={12} prefetchPeople />

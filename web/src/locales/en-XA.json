@@ -2129,10 +2129,22 @@
       "value": "⟦Šķîþ Ŕéçåþ~~~~⟧"
     }
   ],
+  "player.error.damagedVideo": [
+    {
+      "type": 0,
+      "value": "⟦Ţĥîš ṽîđéö ƒîļé åþþéåŕš ţö ƀé đåɱåĝéđ. Ţŕý åñöţĥéŕ ṽéŕšîöñ öŕ ŕéþöŕţ ţĥé þŕöƀļéɱ ţö ýöûŕ šéŕṽéŕ åđɱîñîšţŕåţöŕ.~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~⟧"
+    }
+  ],
   "player.goBack": [
     {
       "type": 0,
       "value": "⟦Ĝö Ɓåçķ~~~⟧"
+    }
+  ],
+  "player.notice.skippedDamage": [
+    {
+      "type": 0,
+      "value": "⟦Šķîþþéđ å đåɱåĝéđ šéçţîöñ öƒ ţĥé ṽîđéö.~~~~~~~~~~~~~~~~⟧"
     }
   ],
   "player.scrubber.endsAt": [
@@ -129901,6 +129913,264 @@
     {
       "type": 0,
       "value": "⟦Ŵŕîţéŕš~~~⟧"
+    }
+  ],
+  "web.detail.dialogueSearch.busy": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "⟦Šîļö îš ƀûšý, šö "
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " ṽîđéö ŵåšñ’ţ šéåŕçĥéđ. Ţŕý åĝåîñ îñ å ƒéŵ ɱîñûţéš.~~~~~~~~~~~~~~~~~~~~~~~~~~~~⟧"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 0,
+              "value": "⟦Šîļö îš ƀûšý, šö "
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " ṽîđéöš ŵéŕéñ’ţ šéåŕçĥéđ. Ţŕý åĝåîñ îñ å ƒéŵ ɱîñûţéš.~~~~~~~~~~~~~~~~~~~~~~~~~~~~⟧"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.detail.dialogueSearch.error": [
+    {
+      "type": 0,
+      "value": "⟦Đîåļöĝûé šéåŕçĥ îšñ’ţ åṽåîļåƀļé ŕîĝĥţ ñöŵ.~~~~~~~~~~~~~~~~~⟧"
+    }
+  ],
+  "web.detail.dialogueSearch.failed": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "⟦"
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " ṽîđéö çöûļđñ’ţ ƀé ŕéåđ. Šîļö ŵîļļ ţŕý åĝåîñ ļåţéŕ.~~~~~~~~~~~~~~~~~~~~~⟧"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 0,
+              "value": "⟦"
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " ṽîđéöš çöûļđñ’ţ ƀé ŕéåđ. Šîļö ŵîļļ ţŕý åĝåîñ ļåţéŕ.~~~~~~~~~~~~~~~~~~~~~⟧"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.detail.dialogueSearch.hiddenLine": [
+    {
+      "type": 0,
+      "value": "⟦Ļîñé ĥîđđéñ: ýöû ĥåṽéñ’ţ ŵåţçĥéđ ţĥîš éþîšöđé.~~~~~~~~~~~~~~~~~~~⟧"
+    }
+  ],
+  "web.detail.dialogueSearch.label": [
+    {
+      "type": 0,
+      "value": "⟦Ƒîñđ å ļîñé~~~~~⟧"
+    }
+  ],
+  "web.detail.dialogueSearch.languagePicker": [
+    {
+      "type": 0,
+      "value": "⟦Šéåŕçĥ îñ~~~~⟧"
+    }
+  ],
+  "web.detail.dialogueSearch.noHits": [
+    {
+      "type": 0,
+      "value": "⟦Ñö ļîñéš ɱåţçĥ.~~~~~~⟧"
+    }
+  ],
+  "web.detail.dialogueSearch.noHitsYet": [
+    {
+      "type": 0,
+      "value": "⟦Ñö ļîñéš ɱåţçĥ îñ ţĥé ṽîđéöš šéåŕçĥéđ šö ƒåŕ.~~~~~~~~~~~~~~~~~~⟧"
+    }
+  ],
+  "web.detail.dialogueSearch.noSubtitles": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "⟦"
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " ṽîđéö ĥåš ñö "
+            },
+            {
+              "type": 1,
+              "value": "language"
+            },
+            {
+              "type": 0,
+              "value": " šûƀţîţļéš åñđ ŵåšñ’ţ šéåŕçĥéđ.~~~~~~~~~~~~~~~~~~⟧"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 0,
+              "value": "⟦"
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " ṽîđéöš ĥåṽé ñö "
+            },
+            {
+              "type": 1,
+              "value": "language"
+            },
+            {
+              "type": 0,
+              "value": " šûƀţîţļéš åñđ ŵéŕéñ’ţ šéåŕçĥéđ.~~~~~~~~~~~~~~~~~~~~⟧"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.detail.dialogueSearch.part": [
+    {
+      "type": 0,
+      "value": "⟦Þåŕţ "
+    },
+    {
+      "type": 1,
+      "value": "part"
+    },
+    {
+      "type": 0,
+      "value": "~~⟧"
+    }
+  ],
+  "web.detail.dialogueSearch.placeholder": [
+    {
+      "type": 0,
+      "value": "⟦Ƒîñđ å ļîñé öƒ đîåļöĝûé~~~~~~~~~~⟧"
+    }
+  ],
+  "web.detail.dialogueSearch.reading": [
+    {
+      "type": 6,
+      "value": "count",
+      "options": {
+        "one": {
+          "value": [
+            {
+              "type": 0,
+              "value": "⟦Ŕéåđîñĝ šûƀţîţļéš ƒöŕ "
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " ɱöŕé ṽîđéö…~~~~~~~~~~~~~~⟧"
+            }
+          ]
+        },
+        "other": {
+          "value": [
+            {
+              "type": 0,
+              "value": "⟦Ŕéåđîñĝ šûƀţîţļéš ƒöŕ "
+            },
+            {
+              "type": 1,
+              "value": "count_text"
+            },
+            {
+              "type": 0,
+              "value": " ɱöŕé ṽîđéöš…~~~~~~~~~~~~~~⟧"
+            }
+          ]
+        }
+      },
+      "offset": 0,
+      "pluralType": "cardinal"
+    }
+  ],
+  "web.detail.dialogueSearch.revealLine": [
+    {
+      "type": 0,
+      "value": "⟦Šĥöŵ ļîñé~~~~⟧"
+    }
+  ],
+  "web.detail.dialogueSearch.showMore": [
+    {
+      "type": 0,
+      "value": "⟦Šĥöŵ ɱöŕé~~~~⟧"
+    }
+  ],
+  "web.detail.dialogueSearch.tooShort": [
+    {
+      "type": 0,
+      "value": "⟦Ţýþé å ƒéŵ ɱöŕé çĥåŕåçţéŕš.~~~~~~~~~~~⟧"
     }
   ],
   "web.detail.duration.hoursMinutes": [

@@ -18,7 +18,6 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
-//nolint:misspell // ASS uses the literal Dialogue record type.
 func TestAttachmentServesActualFontAndRejectsWrongRoute(t *testing.T) {
 	ffmpeg, err := exec.LookPath("ffmpeg")
 	if err != nil {
