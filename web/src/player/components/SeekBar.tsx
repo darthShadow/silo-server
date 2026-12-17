@@ -1,10 +1,12 @@
 import { PreviewImage } from "./PreviewImage";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { MarkerKind, MarkerRegionView, PlayerChapter } from "../types";
+import type { MarkerKind, MarkerRegionView, MatchTick, PlayerChapter } from "../types";
+import { useCoarsePointer } from "../hooks/useCoarsePointer";
 import { trickplayTile, type PlayerTrickplay } from "../trickplay";
 import { formatTime } from "../utils/formatTime";
 import { MARKER_DOT_COLORS, MARKER_LABEL_KEYS } from "../hooks/useMarkerEditor";
 import { useT, type Translate } from "@/i18n";
+import "@/pages/labMotion.css";
 
 interface SeekBarProps {
   currentTime: number;
@@ -13,6 +15,8 @@ interface SeekBarProps {
   chapters?: PlayerChapter[];
   /** Marker regions to highlight on the track (intro/recap/credits/preview). */
   regions?: MarkerRegionView[];
+  /** Lab branch only: the lines a search found in this file, ascending, drawn as ticks. */
+  matchTicks?: MatchTick[];
   /** When true, the active region shows draggable start/end handles. */
   editing?: boolean;
   /** Which region's handles are draggable while editing. */
@@ -78,6 +82,37 @@ function markerLabel(t: Translate, kind: MarkerKind): string {
   return t(MARKER_LABEL_KEYS[kind]);
 }
 
+/** A match tick lights while the pointer is within this share of the track. */
+const TICK_REACH = 0.01;
+/**
+ * Ticks closer than this share of the track draw as one wider tick, so a thumb
+ * never sits on several at once: wider for touch, which has the thicker finger.
+ */
+const TICK_MERGE = 0.004;
+const TICK_MERGE_TOUCH = 0.012;
+
+/** Neighbouring ticks that draw as one. */
+interface TickGroup {
+  from: number;
+  to: number;
+  ticks: MatchTick[];
+}
+
+/** Groups ticks (ascending by time) whose gap is at most `gap` seconds. */
+function groupTicks(ticks: readonly MatchTick[], gap: number): TickGroup[] {
+  const groups: TickGroup[] = [];
+  for (const tick of ticks) {
+    const group = groups.at(-1);
+    if (group && tick.time - group.to <= gap) {
+      group.to = tick.time;
+      group.ticks.push(tick);
+    } else {
+      groups.push({ from: tick.time, to: tick.time, ticks: [tick] });
+    }
+  }
+  return groups;
+}
+
 /** Width of the cut between chapters on the track, in CSS pixels. */
 const CHAPTER_GAP_PX = 2;
 
@@ -132,6 +167,7 @@ export function SeekBar({
   buffered,
   chapters = [],
   regions = [],
+  matchTicks,
   editing = false,
   activeEditKind = null,
   onRegionEdgeChange,
@@ -395,6 +431,27 @@ export function SeekBar({
     }
   }
 
+  // The tick under the pointer or the scrub position lights: the nearest one,
+  // within about a hundredth of the track.
+  const coarse = useCoarsePointer();
+  const tickGroups = useMemo(
+    () => groupTicks(matchTicks ?? [], duration * (coarse ? TICK_MERGE_TOUCH : TICK_MERGE)),
+    [matchTicks, duration, coarse],
+  );
+  const litTick = (() => {
+    if (!matchTicks || previewTime === null || duration <= 0) return null;
+    const reach = Math.max(1, duration * TICK_REACH);
+    let nearest: MatchTick | null = null;
+    for (const tick of matchTicks) {
+      const gap = Math.abs(tick.time - previewTime);
+      if (gap <= reach && (nearest === null || gap < Math.abs(nearest.time - previewTime))) {
+        nearest = tick;
+      }
+    }
+    return nearest;
+  })();
+  const litGroup = litTick ? tickGroups.find((group) => group.ticks.includes(litTick)) : undefined;
+
   const activeRegion =
     editing && activeEditKind ? (regions.find((r) => r.kind === activeEditKind) ?? null) : null;
   // Editing grows regions past the track, which a mask would clip.
@@ -469,6 +526,22 @@ export function SeekBar({
                   title={hoverChapter.title}
                 >
                   {hoverChapter.title}
+                </div>
+              )}
+              {/* Lab branch only: the line of the match tick under the pointer. */}
+              {litTick?.text && (
+                <div
+                  dir="auto"
+                  data-testid="seek-preview-line"
+                  className="bidi-text mt-1 line-clamp-2 max-w-56 text-xs"
+                >
+                  {litTick.text}
+                  {litGroup && litGroup.ticks.length > 1 && (
+                    <span className="text-[var(--hud-ash)]">
+                      {/* eslint-disable-next-line formatjs/no-literal-string-in-jsx -- lab branch only: plain English, never shipped */}
+                      {` · ${litGroup.ticks.length - 1} more nearby`}
+                    </span>
+                  )}
                 </div>
               )}
             </div>
@@ -569,6 +642,29 @@ export function SeekBar({
               style={{ width: `${playedPercent}%` }}
             />
           </div>
+          {/* Lab branch only: a tick at each line of the search that played this
+              file. Passive: the pointer passes through, so scrubbing is unchanged. */}
+          {duration > 0 &&
+            tickGroups.map((group, index) => {
+              // Neighbours draw as one tick as wide as they span, with a dark
+              // outline so it shows on the played part of the bar too.
+              const base = coarse ? 4 : 2;
+              const span = trackPercent(group.to, duration) - trackPercent(group.from, duration);
+              return (
+                <div
+                  aria-hidden="true"
+                  key={group.from}
+                  data-lit={group === litGroup ? "true" : undefined}
+                  className="pointer-events-none absolute top-1/2 z-[2] h-3.5 origin-bottom -translate-y-1/2 rounded-full bg-white shadow-[0_0_0_1px_rgb(0_0_0/0.7)] transition-[height] duration-150 data-[lit=true]:h-5 motion-safe:animate-[lab-tick-in_240ms_cubic-bezier(0.22,1,0.36,1)_both] motion-reduce:transition-none"
+                  style={{
+                    left: `calc(${trackPercent(group.from, duration)}% - ${base / 2}px)`,
+                    width: `calc(${span}% + ${base}px)`,
+                    // The ticks arrive in 20 ms steps, the last at 240 ms at the latest.
+                    animationDelay: `${Math.min(index * 20, 240)}ms`,
+                  }}
+                />
+              );
+            })}
           {/* Hover position: a hairline the preview's caret points at. */}
           {previewTime !== null && !dragging && duration > 0 ? (
             <div

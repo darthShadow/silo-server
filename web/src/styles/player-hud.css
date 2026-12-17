@@ -587,8 +587,16 @@
     -webkit-backdrop-filter: blur(24px) saturate(1.4);
     backdrop-filter: blur(24px) saturate(1.4);
   }
+  /* The Story sheet holds a pinned tab row and footer around a list, so its height is
+     set, not taken from its content: the list gets what is left between them. */
+  .hud-sheet--fill {
+    height: min(75dvh, 36rem);
+  }
   /* A landscape phone keeps the picture: the sheet becomes a side drawer. */
   @media (orientation: landscape) and (max-height: 32rem) {
+    .hud-sheet--fill {
+      height: auto;
+    }
     .hud-sheet {
       top: 0;
       inset-inline-start: auto;
@@ -811,6 +819,13 @@
     outline-offset: -2px;
     box-shadow: none;
   }
+  /* Lab branch only: the Ask field sits inside a rounded pill that draws its own
+     focus ring (focus-within), so the field itself shows none: the square
+     rectangle inside a round pill read as broken. */
+  .hud .lab-ask-input:focus-visible {
+    outline: none;
+    box-shadow: none;
+  }
 }
 
 /* ── Compact layouts ─────────────────────────────────────────────
@@ -953,5 +968,54 @@
   :root[dir="rtl"] .player-controls[data-compact="true"] .player-menu-surface {
     right: auto;
     left: max(0.75rem, env(safe-area-inset-left));
+  }
+
+  /* Lab branch only: the Story sheet. A panel at the right edge, as tall as its
+     content, from below the top chrome to just above the dock. --lab-dock is the
+     dock's height, set by the sheet. */
+  .lab-sheet {
+    position: absolute;
+    z-index: 40;
+    inset-inline-end: max(1rem, env(safe-area-inset-right));
+    bottom: calc(var(--lab-dock, 6rem) + 0.5rem);
+    display: flex;
+    flex-direction: column;
+    width: min(26rem, calc(100% - 2rem));
+    max-height: calc(
+      100% - max(5rem, calc(env(safe-area-inset-top) + 4.5rem)) - var(--lab-dock, 6rem) - 0.5rem
+    );
+  }
+  /* The exit button of a video a replay started reads "Back to S9 · E3 · 33:00",
+     or "Back to S9 · E3" in a narrow window. */
+  .lab-back-short {
+    display: none;
+  }
+  @media (max-width: 639px) {
+    .lab-back-long {
+      display: none;
+    }
+    .lab-back-short {
+      display: inline;
+    }
+  }
+  /* The match chip sits just above the dock. */
+  .lab-match-chip {
+    bottom: calc(var(--lab-dock, 6rem) + 0.5rem);
+  }
+  /* A narrow window: the panel spans the bottom, below the centred transport. */
+  /* The match chip's count drops "in this episode" in a narrow player, and the
+     chip moves to the top band, under the Story chip's place, so it does not
+     cover the bottom of the picture. */
+  .player-controls[data-compact="true"] .lab-chip-place {
+    display: none;
+  }
+  .player-controls[data-compact="true"] .lab-match-chip {
+    bottom: auto;
+    top: calc(max(5rem, calc(env(safe-area-inset-top) + 4.5rem)) + 3.25rem);
+  }
+  .player-controls[data-compact="true"] .lab-sheet {
+    inset-inline: 1rem;
+    width: auto;
+    max-height: max(10rem, calc(50% - var(--lab-dock, 6rem) - 3rem));
   }
 }

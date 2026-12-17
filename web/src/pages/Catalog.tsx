@@ -56,6 +56,7 @@ import {
   parseCatalogSearchParams,
 } from "./catalogSearchParams";
 import type { CatalogSearchState } from "./catalogSearchParams";
+import { LabSearchSwitch } from "./LabSearchSwitch";
 
 function defaultCatalogTitle(t: Translate, source: string, searchQuery?: string) {
   if (source === "favorites") return t("web.catalog.page.favorites");
@@ -107,6 +108,7 @@ function EmptySearch() {
 
   return (
     <section className="page-shell flex min-h-[calc(100dvh-10rem)] flex-col items-center justify-center py-16 text-center">
+      <LabSearchSwitch query="" className="mb-10 w-full max-w-xs justify-center" />
       <div className="text-muted-foreground mb-6">
         <Search className="h-10 w-10" strokeWidth={1.5} />
       </div>

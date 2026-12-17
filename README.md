@@ -28,6 +28,9 @@
 
 ---
 
+> [!NOTE]
+> This branch is the Understory lab demo. To try it, follow [LAB.md](LAB.md).
+
 > [!WARNING]
 > Silo is pre-release. APIs, configuration, and database migrations may change
 > before the first stable release. Back up your deployment before updating.

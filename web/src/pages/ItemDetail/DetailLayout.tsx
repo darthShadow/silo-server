@@ -1,5 +1,7 @@
 import type { ReactNode } from "react";
 
+import { cn } from "@/lib/utils";
+
 interface DetailLayoutProps {
   /** The page's hero: a DetailHero, or a wrapper that holds one. */
   hero: ReactNode;
@@ -27,10 +29,37 @@ export default function DetailLayout({ hero, children, overlays }: DetailLayoutP
 }
 
 /** A supporting section under the detail hero, with the shared heading. */
-export function DetailSection({ title, children }: { title: string; children: ReactNode }) {
+export function DetailSection({
+  title,
+  action,
+  className,
+  headingClassName,
+  children,
+}: {
+  title: string;
+  /** A link or button at the heading's far edge. */
+  action?: ReactNode;
+  /** Classes for the section's own box. */
+  className?: string;
+  /** Classes for the heading row, to hold its far edge over the content's own width. */
+  headingClassName?: string;
+  children: ReactNode;
+}) {
   return (
-    <div>
-      <h2 className="mb-5 text-xl font-semibold tracking-tight">{title}</h2>
+    <div className={className}>
+      {action ? (
+        <div
+          className={cn(
+            "mb-5 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1",
+            headingClassName,
+          )}
+        >
+          <h2 className="text-xl font-semibold tracking-tight">{title}</h2>
+          {action}
+        </div>
+      ) : (
+        <h2 className="mb-5 text-xl font-semibold tracking-tight">{title}</h2>
+      )}
       {children}
     </div>
   );

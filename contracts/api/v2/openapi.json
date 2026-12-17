@@ -42330,6 +42330,14 @@
             ],
             "type": "string"
           },
+          "duration_seconds": {
+            "description": "The length of the file in seconds; absent when the file has not been probed",
+            "examples": [
+              2640
+            ],
+            "format": "int64",
+            "type": "integer"
+          },
           "end_seconds": {
             "description": "When the matched line goes away",
             "examples": [

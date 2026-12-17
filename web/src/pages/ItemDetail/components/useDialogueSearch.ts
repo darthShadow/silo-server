@@ -124,6 +124,8 @@ export function useDialogueSearch({ contentId, libraryId, query, language }: Dia
     tooShort: typed !== "" && !searchable,
     searching: searchable && search.isFetching,
     failed: searchable && search.isError,
+    /** Asks again after a failure. */
+    retry: () => void search.refetch(),
     items: pages.flatMap((page) => page.items),
     files: last?.files,
     /**

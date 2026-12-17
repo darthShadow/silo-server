@@ -1,4 +1,5 @@
 import { lazy, Suspense, useMemo, useState } from "react";
+import { History } from "lucide-react";
 import { useLocation, useNavigate } from "react-router";
 import type { ItemDetail } from "@/api/types";
 import { buildFieldFilterHref } from "@/pages/catalogSearchParams";
@@ -28,6 +29,7 @@ import { useEpisodePlaybackList } from "./useEpisodePlaybackList";
 import MetadataBadges from "./components/MetadataBadges";
 import TrailersSection from "./components/TrailersSection";
 import DialogueSearch from "./components/DialogueSearch";
+import { LabCatchUp } from "./components/LabCatchUp";
 import ExtrasSection from "./components/ExtrasSection";
 import ScoreRow from "./components/ScoreRow";
 import HeroCrewLine from "./components/HeroCrewLine";
@@ -130,6 +132,14 @@ export default function SeriesContent({
   const singleSeason = seasons.length === 1 ? seasons[0] : undefined;
 
   const primaryAction = resolveSeriesPrimaryAction(item);
+  // Lab branch only: Catch me up, beside the episode to watch next, once the
+  // series is started (a first episode has nothing earlier to recap).
+  const [catchUpOpen, setCatchUpOpen] = useState(false);
+  const started =
+    item.user_data != null &&
+    "in_progress_count" in item.user_data &&
+    (item.user_data.in_progress_count > 0 || item.user_data.watched_count > 0);
+  const catchUpEpisodeId = isAdmin && started ? item.play_content_id : undefined;
   const singleSeasonEpisodesQuery = useItemEpisodes(singleSeason?.content_id, libraryId);
   const singleSeasonEpisodes = singleSeasonEpisodesQuery.data?.episodes ?? [];
   const { episodes: singleSeasonPlaybackEpisodes } = useEpisodePlaybackList(
@@ -224,6 +234,18 @@ export default function SeriesContent({
                 watchTogether={watchTogether.menu}
                 playHref={primaryAction.href}
                 playLabel={primaryAction.label}
+                secondaryActions={
+                  catchUpEpisodeId
+                    ? [
+                        {
+                          id: "lab-catch-me-up",
+                          label: "Catch Me Up",
+                          icon: History,
+                          onClick: () => setCatchUpOpen(true),
+                        },
+                      ]
+                    : undefined
+                }
                 onRefresh={
                   canCurateMetadata
                     ? (mode) =>
@@ -356,10 +378,29 @@ export default function SeriesContent({
             </Suspense>
           )}
           {watchTogether.sheet}
+          {catchUpEpisodeId && (
+            <LabCatchUp
+              episodeContentId={catchUpEpisodeId}
+              open={catchUpOpen}
+              onOpenChange={setCatchUpOpen}
+              playHref={primaryAction.href}
+              resuming={
+                item.user_data != null &&
+                "in_progress_count" in item.user_data &&
+                item.user_data.in_progress_count > 0
+              }
+            />
+          )}
         </>
       }
     >
-      <DialogueSearch key={item.content_id} contentId={item.content_id} libraryId={libraryId} />
+      <DialogueSearch
+        key={item.content_id}
+        contentId={item.content_id}
+        libraryId={libraryId}
+        titleName={title}
+        nearSeason={item.play_season_number}
+      />
 
       {/* Local extras play in Silo, so they lead; YouTube videos follow. */}
       {item.extras && item.extras.length > 0 && <ExtrasSection extras={item.extras} />}

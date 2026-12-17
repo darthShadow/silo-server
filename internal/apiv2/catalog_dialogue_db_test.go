@@ -214,11 +214,12 @@ func (fx dialogueFixture) seedTranscripts(t *testing.T, e1 string, sidecarText [
 }
 
 type dialogueHit struct {
-	ContentID    string  `json:"content_id"`
-	FileID       string  `json:"file_id"`
-	VersionName  string  `json:"version_name"`
-	StartSeconds float64 `json:"start_seconds"`
-	Lines        []struct {
+	ContentID       string  `json:"content_id"`
+	FileID          string  `json:"file_id"`
+	VersionName     string  `json:"version_name"`
+	DurationSeconds *int    `json:"duration_seconds"`
+	StartSeconds    float64 `json:"start_seconds"`
+	Lines           []struct {
 		Text    string `json:"text"`
 		Matched bool   `json:"matched"`
 	} `json:"lines"`
@@ -424,6 +425,39 @@ func TestDialogueSearchAccessDB(t *testing.T) {
 		requireProblem(t, dialogueGet(t, h, dialogueP1, fx.s1, ""), TypeNotFound)
 		requireProblem(t, dialogueGet(t, h, dialogueP2, fx.s2, ""), TypeDependencyUnavailable)
 	})
+}
+
+// TestDialogueSearchCarriesFileDurationDB pins that a hit carries the length of
+// its file and that a file that was never probed leaves the field out. A
+// transcript is keyed by the file's identity, which includes the duration, so
+// the test moves the stored transcript to the new duration too; otherwise the
+// file would stop answering and the check would see no hit from it.
+func TestDialogueSearchCarriesFileDurationDB(t *testing.T) {
+	pool := viewerAccessTestPool(t)
+	fx := seedDialogueFixture(t, pool)
+	h := newDialogueHandler(t, pool, dialogueViewers(fx), &dialogueQueue{}, []byte("dialogue-cursor-key"))
+	mustExec(t, pool, `UPDATE media_files SET duration = 0 WHERE id = $1`, fx.v3)
+	mustExec(t, pool, `UPDATE dialogue_transcripts SET duration_seconds = 0 WHERE media_file_id = $1`, fx.v3)
+
+	v2, v3 := strconv.Itoa(fx.v2), strconv.Itoa(fx.v3)
+	got := decodeDialogue(t, dialogueGet(t, h, dialogueOwner, fx.s2, ""))
+	seen := map[string]bool{}
+	for _, hit := range got.Items {
+		seen[hit.FileID] = true
+		switch hit.FileID {
+		case v2:
+			if hit.DurationSeconds == nil || *hit.DurationSeconds != 1500 {
+				t.Fatalf("hit from V2 has duration %v, want 1500", hit.DurationSeconds)
+			}
+		case v3:
+			if hit.DurationSeconds != nil {
+				t.Fatalf("hit from V3 (never probed) has duration %d, want none", *hit.DurationSeconds)
+			}
+		}
+	}
+	if !seen[v2] || !seen[v3] {
+		t.Fatalf("hits from files %v, want both V2 and V3", hitFiles(got))
+	}
 }
 
 // maturityCeiling is a content-rating ceiling that hides titles rated above it.

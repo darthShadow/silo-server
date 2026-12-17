@@ -1,5 +1,7 @@
 # Silo Server
 
+This branch is the Understory lab demo. To set it up or try it, follow [LAB.md](LAB.md).
+
 The Go server starts in `cmd/silo`. Domain packages live in `internal/`, the React app in
 `web/src/`. Fix behavior in the owning package, reuse existing logic, and report unrelated
 problems separately. For plugins, distinguish the host runtime here from the SDK, catalog and

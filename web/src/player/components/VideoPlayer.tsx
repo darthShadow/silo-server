@@ -28,6 +28,14 @@ import { PlayerLoadingCover } from "./PlayerLoadingCover";
 import { PlaybackInfoOverlay } from "./PlaybackInfoOverlay";
 import { PlaybackNoticeOverlay, PlaybackNoticeStack } from "./PlaybackNoticeOverlay";
 import { IntroSkipButton } from "./IntroSkipButton";
+import {
+  LabBackLabel,
+  LabDialogueOverlays,
+  episodeLabel,
+  type LabLeaving,
+} from "./LabDialogueOverlays";
+import { LabMatchChip } from "./LabMatchChip";
+import { LabSheet, LabSheetButton, type LabSheetTab } from "./LabSheet";
 import { BufferingQualityPill } from "./BufferingQualityPill";
 import { MarkerEditPanel } from "./MarkerEditPanel";
 import { usePlaybackRealtime } from "../hooks/usePlaybackRealtime";
@@ -35,6 +43,9 @@ import { useWatchProgress } from "../hooks/useWatchProgress";
 import type { PlaybackConnectionStatus } from "../hooks/usePlaybackSession";
 import type { PlaybackSessionEndReason } from "../player-fetch";
 import { useKeyboardShortcuts } from "../hooks/useKeyboardShortcuts";
+import { useEpisodeMatches } from "../hooks/useEpisodeMatches";
+import { clearLabReturn, readLabReturn, type LabReturn } from "../labReturn";
+import { formatTime } from "../utils/formatTime";
 import { usePlayerFullscreenRoot } from "../context/PlayerFullscreenContext";
 import { usePlayerIssueReport } from "../context/PlayerIssueReportContext";
 import { isNativeVideoFullscreen, isPlayerFullscreen, toggleFullscreen } from "../utils/fullscreen";
@@ -94,6 +105,8 @@ import { markerOccurrenceAtTime, resolveMarkerRegions } from "../utils/watchPage
 import type {
   PlaybackExitState,
   IntroSkipMode,
+  LineMarks,
+  MatchTick,
   PlayerDisplayMode,
   PlayerPictureInPictureChange,
   PlayerPlaybackStateChange,
@@ -380,6 +393,8 @@ interface VideoPlayerProps {
    * holds it is not auto-skipped, once: the viewer asked to hear that line.
    */
   lineSeconds?: number;
+  /** Lab branch only: ticks for the lines of the search that started this file. */
+  lineMarks?: LineMarks;
   preview?: PlayerTimeRange | null;
   markerSegments?: PlayerMarkerSegment[];
   canEditMarkers?: boolean;
@@ -421,6 +436,8 @@ interface VideoPlayerProps {
 }
 
 const EXIT_PROGRESS_FLUSH_TIMEOUT_MS = 1_000;
+/** Lab branch: how long a start's play is awaited before Back's pause is given up. */
+const LAB_RESTORE_WAIT_MS = 10_000;
 // MediaError.MEDIA_ERR_NETWORK: the media was usable, then fetching it failed.
 const MEDIA_ERR_NETWORK = 2;
 // hls.js gives up on a stream the moment a request is refused, but keeps what
@@ -619,6 +636,7 @@ export function VideoPlayer({
   recap = null,
   autoSkipRecap = false,
   lineSeconds,
+  lineMarks,
   preview = null,
   markerSegments,
   canEditMarkers = true,
@@ -4054,7 +4072,7 @@ export function VideoPlayer({
   // Menus live inside the controls, so hiding the controls under an open menu
   // leaves it inert (and Safari keeps painting its backdrop-filter surface).
   const hasOpenPlayerMenu = useCallback(
-    () => containerRef.current?.querySelector('[role="menu"]') != null,
+    () => containerRef.current?.querySelector('[role="menu"], [data-player-menu]') != null,
     [],
   );
 
@@ -4215,6 +4233,51 @@ export function VideoPlayer({
 
   // -- Playback info overlay --
   const [showPlaybackInfo, setShowPlaybackInfo] = useState(false);
+
+  // -- Lab branch only: the Story sheet. Keyed by file, so a new file starts closed. --
+  const [labSheet, setLabSheet] = useState<{ fileId: number; tab: LabSheetTab } | null>(null);
+  const labSheetOpen = labSheet !== null && labSheet.fileId === activeFileId;
+  // A replay from the sheet or the recap card can start another video. That
+  // player offers "Back to ..."; this one, once back, restores the moment it
+  // left. The record is read once per file.
+  const [labReturn, setLabReturn] = useState<{ fileId: number | null; record: LabReturn | null }>({
+    fileId: null,
+    record: null,
+  });
+  if (labReturn.fileId !== (activeFileId ?? null)) {
+    setLabReturn({ fileId: activeFileId ?? null, record: readLabReturn() });
+  }
+  const labBack = labReturn.record?.toFileId === activeFileId ? labReturn.record : null;
+  const labRestore = labReturn.record?.fileId === activeFileId ? labReturn.record : null;
+  // The sheet opens once the player has a frame: before it the playhead reads 0,
+  // which would drop an Ask answer asked later in the episode.
+  const [restoredSheet, setRestoredSheet] = useState<LabReturn | null>(null);
+  if (labRestore !== null && restoredSheet !== labRestore && !awaitingFirstFrame) {
+    setRestoredSheet(labRestore);
+    if (labRestore.tab !== null && activeFileId != null) {
+      setLabSheet({ fileId: activeFileId, tab: labRestore.tab });
+    }
+  }
+  // The search's marks last while that file plays: another file, or Clear, ends them.
+  const [clearedMarks, setClearedMarks] = useState<LineMarks | null>(null);
+  const marksIn = lineMarks ?? labRestore?.marks ?? undefined;
+  const liveMarks =
+    marksIn !== undefined && marksIn !== clearedMarks && marksIn.fileId === activeFileId
+      ? marksIn
+      : null;
+  // Every match of the search in this file, whatever list launched Play.
+  const episodeMatches = useEpisodeMatches(liveMarks);
+  // This moment, for Back from another video to restore.
+  const labLeaving: LabLeaving = {
+    fileId: activeFileId ?? 0,
+    label: `${seriesContext ? `${episodeLabel(seriesContext.currentSeason, seriesContext.currentEpisode)} · ` : ""}${formatTime(Math.floor(currentTime))}`,
+    shortLabel: seriesContext
+      ? episodeLabel(seriesContext.currentSeason, seriesContext.currentEpisode)
+      : formatTime(Math.floor(currentTime)),
+    paused: !playing,
+    tab: labSheetOpen && labSheet ? labSheet.tab : null,
+    marks: liveMarks,
+  };
 
   // -- Fullscreen tracking --
   useEffect(() => {
@@ -4690,6 +4753,22 @@ export function VideoPlayer({
   // Zero-argument form for button and keyboard handlers, which pass the
   // click event as the first argument.
   const handlePlayPause = useCallback(() => setPlayback("toggle"), [setPlayback]);
+
+  // Back from another video (lab branch): the viewer left paused, so it comes
+  // back paused. The start plays after its first frame, and a pause sent before
+  // that plays does nothing on a paused element, so this waits for the play. A
+  // start that never plays (autoplay refused) gives the record up after a while,
+  // so a later press of Play is not paused. The record is used once.
+  useEffect(() => {
+    if (!labRestore || !isPlayerReady || awaitingFirstFrame) return;
+    if (readLabReturn() === null) return;
+    if (!playing) {
+      const timer = window.setTimeout(clearLabReturn, LAB_RESTORE_WAIT_MS);
+      return () => window.clearTimeout(timer);
+    }
+    clearLabReturn();
+    if (labRestore.paused) setPlayback("pause");
+  }, [labRestore, isPlayerReady, awaitingFirstFrame, playing, setPlayback]);
 
   const handleFullscreenToggle = useCallback(() => {
     // The engine draws on a canvas beside the <video>, so the video's own
@@ -5517,6 +5596,22 @@ export function VideoPlayer({
   const stalled = buffering || bufferingQuality.outage;
   const sessionFramed = framedSessionId === sessionId;
   const startupCover = !isPlayerReady || (awaitingFirstFrame && !sessionFramed);
+  // Lab branch only: the search's ticks and chip play their entry once the first
+  // frame is up and the controls show, not behind the startup cover or hidden
+  // controls. Once shown for a search's marks they stay.
+  const [armedMarks, setArmedMarks] = useState<LineMarks | null>(null);
+  if (liveMarks !== null && !startupCover && controlsVisible && armedMarks !== liveMarks) {
+    setArmedMarks(liveMarks);
+  }
+  // The ticks are the episode's own matches once read, else the list's lines; one
+  // match alone has nothing to step between, so it shows neither ticks nor chip.
+  const shownMatches = useMemo<{ marks: LineMarks; ticks: MatchTick[] } | null>(() => {
+    if (liveMarks === null || armedMarks !== liveMarks) return null;
+    const ticks = episodeMatches ?? liveMarks.times.map((time) => ({ time }));
+    if (ticks.length < 2) return null;
+    return { marks: { ...liveMarks, times: ticks.map((tick) => tick.time) }, ticks };
+  }, [liveMarks, armedMarks, episodeMatches]);
+  const shownMarks = shownMatches?.marks ?? null;
   const transportReloading = awaitingFirstFrame && sessionFramed && isPlayerReady && !error;
   // A room seek makes the room wait as well; its panel shows while the reload
   // runs, in place of the buffering spinner.
@@ -6072,7 +6167,11 @@ export function VideoPlayer({
             type="button"
           >
             <X />
-            {t("web.player.exit")}
+            {labBack ? (
+              <LabBackLabel label={labBack.label} shortLabel={labBack.shortLabel} />
+            ) : (
+              t("web.player.exit")
+            )}
           </button>
           {/* Title + episode info have moved to the bottom HUD in the
               redesigned player — the top-left chrome now carries only the
@@ -6419,6 +6518,24 @@ export function VideoPlayer({
         />
       )}
 
+      {/* Lab branch only: dialogue index overlays (administrators) */}
+      {!isDetached && activeFileId != null && (
+        <LabDialogueOverlays
+          fileId={activeFileId}
+          currentTime={currentTime}
+          playing={playing}
+          recap={recap}
+          isEpisode={seriesContext != null}
+          sheetOpen={labSheetOpen}
+          leaving={labLeaving}
+          onOpenSheet={(tab) => {
+            // The sheet sits in the controls, so they show with it.
+            resetControlsTimer();
+            setLabSheet({ fileId: activeFileId, tab });
+          }}
+        />
+      )}
+
       {/* Marker editor */}
       {!isDetached && markerEditor.editing && (
         <MarkerEditPanel editor={markerEditor} currentTime={currentTime} />
@@ -6451,6 +6568,7 @@ export function VideoPlayer({
           trickplayUpdatedAt={trickplayUpdatedAt}
           onTrickplayError={onTrickplayError}
           regions={markerRegions}
+          matchTicks={shownMatches?.ticks}
           editing={markerEditor.editing}
           activeEditKind={markerEditor.activeKind}
           onRegionEdgeChange={markerEditor.setEdge}
@@ -6544,6 +6662,66 @@ export function VideoPlayer({
           onNextEpisode={goToNextEpisode}
           title={hudTitle}
           subtitleLabel={hudSubtitle}
+          labControl={
+            activeFileId != null ? (
+              <LabSheetButton
+                key={`story-${activeFileId}`}
+                open={labSheetOpen}
+                onClick={() => {
+                  // Opens on Just said while playing and on Recap while paused
+                  // (a movie has no Recap); a second press closes. The sheet sits
+                  // in the controls, so they show with it.
+                  if (!labSheetOpen) resetControlsTimer();
+                  setLabSheet(
+                    labSheetOpen
+                      ? null
+                      : {
+                          fileId: activeFileId,
+                          tab: !playing && seriesContext != null ? "recap" : "said",
+                        },
+                  );
+                }}
+              />
+            ) : null
+          }
+          labPanel={
+            <>
+              {labSheetOpen && labSheet && activeFileId != null ? (
+                <LabSheet
+                  key={`sheet-${activeFileId}`}
+                  fileId={activeFileId}
+                  currentTime={currentTime}
+                  playing={playing}
+                  isEpisode={seriesContext != null}
+                  current={
+                    seriesContext
+                      ? {
+                          season: seriesContext.currentSeason,
+                          episode: seriesContext.currentEpisode,
+                        }
+                      : null
+                  }
+                  tab={labSheet.tab}
+                  onTab={(tab) => setLabSheet({ fileId: activeFileId, tab })}
+                  onClose={() => setLabSheet(null)}
+                  onSeek={handleViewerSeek}
+                  onPlay={() => setPlayback("play")}
+                  dockClearance={dockClearance}
+                  leaving={labLeaving}
+                />
+              ) : null}
+              {shownMarks && !labSheetOpen ? (
+                <LabMatchChip
+                  marks={shownMarks}
+                  currentTime={currentTime}
+                  dockClearance={dockClearance}
+                  where={seriesContext != null ? "episode" : "movie"}
+                  onSeek={handleViewerSeek}
+                  onClear={() => setClearedMarks(liveMarks)}
+                />
+              ) : null}
+            </>
+          }
         />
       )}
 

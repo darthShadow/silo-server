@@ -198,6 +198,7 @@ function WatchPagePlayer({
   initialPosition,
   forceInitialPosition,
   lineSeconds,
+  lineMarks,
   qualityPreference,
   maxBitrateKbps,
   networkTier,
@@ -597,13 +598,19 @@ function WatchPagePlayer({
     [applyMarkerChange, session.mediaFileId, session.sessionId],
   );
 
+  // Lab branch only: a play that started from a line of a search shows one
+  // loading look from the click to the first frame: the plain black cover with its
+  // spinner that the preparing screen opens with. The title's backdrop is not
+  // known at the click, so no later cover brings it in.
+  const coverBackdrop = lineSeconds === undefined ? backdrop : undefined;
+
   // The plan is the player's contract: without one there is no transport, no
   // timeline and no track inventory to render against.
   if (!session.plan || !session.streamUrl || !session.sessionId) {
     if (session.loading || fallingBack) {
       return (
         <PlayerLoadingCover
-          backdrop={backdrop}
+          backdrop={coverBackdrop}
           label={
             fallingBack
               ? t("web.player.watch.findingCompatibleVersion")
@@ -671,7 +678,7 @@ function WatchPagePlayer({
     <VideoPlayer
       title={title}
       year={year}
-      backdrop={backdrop}
+      backdrop={coverBackdrop}
       streamUrl={session.streamUrl}
       plan={session.plan}
       planRevision={session.planRevision}
@@ -733,6 +740,7 @@ function WatchPagePlayer({
       recap={activeMarkers.recap}
       autoSkipRecap={autoSkipRecap}
       lineSeconds={lineSeconds}
+      lineMarks={lineMarks}
       preview={activeMarkers.preview}
       markerSegments={selectedVersion?.marker_segments}
       canEditMarkers={canEditMarkers}

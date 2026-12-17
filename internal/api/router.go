@@ -3758,6 +3758,11 @@ func newChiRouter(deps Dependencies) chi.Router {
 		deps.v2Wiring(v2deps)
 	}
 	v2deps.ObserveRoutes = deps.v2RouteSnapshot
+	if deps.DialogueSearch && deps.DB != nil {
+		// Lab branch only: the dialogue proof of concept's overlay, scene
+		// search, Ask, More like this, two-clue and Famous quotes routes.
+		labDialogueRoutes(r, deps.DB, pluginRouteAccess, detailSvc, newLabEmbedder(deps.DB, deps.Config), deps.Config, deps.UserStoreProvider)
+	}
 	r.Handle("/api/v2/*", apiv2.NewHandler(v2deps))
 
 	// The retired /api/v1 namespace: the operational probes stay at their

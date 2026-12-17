@@ -40,6 +40,7 @@ import {
   searchSortsByRelevance,
   type CatalogSearchState,
 } from "./catalogSearchParams";
+import { LabSearchSwitch } from "./LabSearchSwitch";
 import {
   readSearchView,
   splitOverviewResults,
@@ -470,6 +471,7 @@ export default function SearchResults({
   return (
     <div className="space-y-8 px-4 py-4 sm:px-6 sm:py-6 lg:px-10 xl:px-12">
       <header className="space-y-4">
+        <LabSearchSwitch query={query} />
         {/* The search field reads as the page's heading; this names the page for assistive tech. */}
         <h1 className="sr-only">{t("web.catalog.page.resultsFor", { query })}</h1>
         <SearchBar hero initialQuery={query} autoFocus buildSearchHref={buildSearchHref} />

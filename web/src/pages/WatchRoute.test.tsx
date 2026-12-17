@@ -72,6 +72,17 @@ describe("buildWatchRouteRequest", () => {
     });
   });
 
+  it("hands a search's line marks to the player without changing the request key", () => {
+    const marks = { fileId: 42, contentId: "movie-1", query: "yes chef", times: [10, 90] };
+    const plain = createWatchRouteRequest({ contentId: "movie-1", fileId: 42 });
+    const marked = createWatchRouteRequest({ contentId: "movie-1", fileId: 42, lineMarks: marks });
+
+    expect(marked.requestKey).toBe(plain.requestKey);
+    expect(buildWatchPageProps({ request: marked, item: makeWatchDetail() }).lineMarks).toEqual(
+      marks,
+    );
+  });
+
   it("includes room credentials in the request key", () => {
     const first = makeRequest("room_id=room-1&room_token=token-a");
     const second = makeRequest("room_id=room-1&room_token=token-b");

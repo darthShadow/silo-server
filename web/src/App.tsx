@@ -102,6 +102,8 @@ const Profiles = lazyWithExtraMessages(() => import("@/pages/Profiles"));
 const Catalog = lazyWithExtraMessages(importCatalog);
 const LibraryPage = lazyWithExtraMessages(importLibraryPage);
 const ItemDetail = lazyWithExtraMessages(importItemDetail);
+// Lab branch only: the Understory view (administrators).
+const LabDialogueView = lazy(() => import("@/pages/LabDialogueView"));
 const EbookReader = lazyWithExtraMessages(() => import("@/pages/EbookReader"));
 const PersonDetail = lazyWithExtraMessages(importPersonDetail);
 const BoxSetPage = lazyWithExtraMessages(() => import("@/pages/BoxSetPage"));
@@ -778,6 +780,14 @@ function AppRoutes() {
                             }
                           />
                           <Route path="/catalog" element={<Catalog />} />
+                          <Route
+                            path="/dialogue"
+                            element={
+                              <RequireAdmin>
+                                <LabDialogueView />
+                              </RequireAdmin>
+                            }
+                          />
                           <Route path="/library/:libraryId" element={<LibraryPage />} />
                           <Route path="/search" element={<LegacySearchRedirect />} />
                           <Route path="/browse" element={<LegacyBrowseRedirect />} />

@@ -84,6 +84,7 @@ import {
   Puzzle,
   Send,
   Bell,
+  MessageSquareQuote,
 } from "lucide-react";
 import { useUICustomization } from "@/hooks/useUICustomization";
 import { menuItemKey } from "@/lib/uiCustomization";
@@ -707,6 +708,27 @@ export default function AppSidebar({ onNavigate, collapsed = false, swap }: AppS
                 </kbd>
               </ViewTransitionLink>
             </li>
+            {/* Lab branch only: the Understory view (administrators) */}
+            {showAdminNav && (
+              <li>
+                <ViewTransitionLink
+                  to="/dialogue"
+                  onClick={onNavigate}
+                  className={navLinkClassForState(isActive("/dialogue"))}
+                  aria-current={isActive("/dialogue") ? "page" : undefined}
+                >
+                  {isActive("/dialogue") && (
+                    <span
+                      className="absolute start-0 top-1/2 h-[18px] w-[3px] -translate-y-1/2 rounded-e-sm"
+                      style={{ background: "var(--primary)" }}
+                    />
+                  )}
+                  <MessageSquareQuote className="h-[18px] w-[18px] shrink-0" />
+                  {/* eslint-disable-next-line formatjs/no-literal-string-in-jsx -- lab branch only */}
+                  <SidebarLabel show={showLabels}>Understory</SidebarLabel>
+                </ViewTransitionLink>
+              </li>
+            )}
           </ul>
 
           {/* Libraries */}

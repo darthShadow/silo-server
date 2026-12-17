@@ -442,7 +442,13 @@ export default function MovieContent({
         </>
       }
     >
-      <DialogueSearch key={item.content_id} contentId={item.content_id} libraryId={libraryId} />
+      <DialogueSearch
+        key={item.content_id}
+        contentId={item.content_id}
+        libraryId={libraryId}
+        titleName={title}
+        isMovie
+      />
 
       {((item.cast?.length ?? 0) > 0 || crewGroups.some((g) => g.members.length > 0)) && (
         <DetailSection title={t("web.detail.sections.castAndCrew")}>

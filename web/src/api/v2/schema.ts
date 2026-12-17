@@ -33727,6 +33727,12 @@ export interface components {
        */
       content_id: string;
       /**
+       * Format: int64
+       * @description The length of the file in seconds; absent when the file has not been probed
+       * @example 2640
+       */
+      duration_seconds?: number;
+      /**
        * Format: double
        * @description When the matched line goes away
        * @example 1125

@@ -11,6 +11,7 @@ import "@/styles/player-hud.css";
 import { useCoarsePointer } from "../hooks/useCoarsePointer";
 import { useT } from "@/i18n";
 import { readingArrowKey } from "@/lib/direction";
+import { cn } from "@/lib/utils";
 
 interface PlayerMenuSurfaceProps {
   children: ReactNode;
@@ -30,6 +31,11 @@ interface PlayerMenuSurfaceProps {
    * leaving the window closes the menu, as does an outside pointer press on desktop.
    */
   anchorRef?: RefObject<HTMLElement | null>;
+  /**
+   * The touch sheet does not scroll its content: the content scrolls the part it
+   * chooses and keeps the rest, such as tabs and a footer, on screen.
+   */
+  contained?: boolean;
 }
 
 const ITEM_SELECTOR = '[role^="menuitem"]:not([disabled]):not([aria-disabled="true"])';
@@ -97,6 +103,7 @@ export function PlayerMenuSurface({
   role = "menu",
   onKeyDown,
   anchorRef,
+  contained = false,
 }: PlayerMenuSurfaceProps) {
   const t = useT();
   const isCoarsePointer = useCoarsePointer();
@@ -208,7 +215,10 @@ export function PlayerMenuSurface({
       <div
         ref={sheetRef}
         data-player-menu
-        className="hud-sheet fixed bottom-0 z-50 flex flex-col"
+        className={cn(
+          "hud-sheet fixed bottom-0 z-50 flex flex-col",
+          contained && "hud-sheet--fill",
+        )}
         onClick={(event) => event.stopPropagation()}
       >
         <span aria-hidden="true" className="hud-sheet-handle" />
@@ -227,7 +237,11 @@ export function PlayerMenuSurface({
           ref={surfaceRef}
           role={role}
           aria-label={title}
-          className="hud-panel-scroll min-h-0 flex-1 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+          className={
+            contained
+              ? "flex min-h-0 flex-1 flex-col pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+              : "hud-panel-scroll min-h-0 flex-1 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+          }
           onKeyDown={handleKeyDown}
         >
           {children}

@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { createElement, useEffect, type ReactNode } from "react";
 import { toast } from "sonner";
@@ -56,6 +57,9 @@ vi.mock("../hooks/useSubtitleAppearance", () => ({
 vi.mock("../hooks/useSubtitleLayout", () => ({
   useSubtitleLayout: () => ({ positionStyle: {}, fontScale: 1 }),
 }));
+// The lab branch's dialogue overlays read the profile through React Query,
+// which this test does not mount.
+vi.mock("./LabDialogueOverlays", () => ({ LabDialogueOverlays: () => null }));
 vi.mock("./PlayerControls", () => ({
   SKIP_BACK_SECONDS: 10,
   SKIP_FORWARD_SECONDS: 30,
@@ -253,10 +257,17 @@ function Harness({
   });
 }
 
+// The player reads a search's matches through the query client, as the app provides.
+const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
 function renderHarness(props: Parameters<typeof Harness>[0] = {}) {
   return render(createElement(Harness, props), {
     wrapper: ({ children }: { children: ReactNode }) =>
-      createElement(PlayerConfigProvider, { config: playerConfig, children }),
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(PlayerConfigProvider, { config: playerConfig, children }),
+      ),
   });
 }
 

@@ -1,5 +1,5 @@
 import type { SubtitleDynamicRange } from "@/lib/subtitleBrightness";
-import { useLayoutEffect, useRef, useState, type MouseEvent } from "react";
+import { useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import {
   AudioLines,
   ListVideo,
@@ -23,6 +23,7 @@ import { ChaptersMenu } from "./ChaptersMenu";
 import type {
   MarkerKind,
   MarkerRegionView,
+  MatchTick,
   PlayerAudioTrack,
   PlayerChapter,
   PlayerSubtitleInfo,
@@ -142,6 +143,15 @@ interface PlayerControlsProps {
   /** Absent when fullscreen cannot work, such as engine playback on iPhone. */
   onFullscreenToggle?: () => void;
   onSurfaceTap?: (event: MouseEvent<HTMLElement>) => void;
+  /** Lab branch only: a control of the dialogue index (Story), beside Chapters. */
+  labControl?: ReactNode;
+  /**
+   * Lab branch only: the Story sheet. It sits inside the controls, so the player's
+   * menus (z-60) and the touch menu sheet (z-50) paint above it (z-40).
+   */
+  labPanel?: ReactNode;
+  /** Lab branch only: the lines a search found in this file, as seek-bar ticks. */
+  matchTicks?: MatchTick[];
 }
 
 /**
@@ -230,6 +240,9 @@ export function PlayerControls({
   onMutedChange,
   onFullscreenToggle,
   onSurfaceTap,
+  labControl,
+  labPanel,
+  matchTicks,
 }: PlayerControlsProps) {
   const t = useT();
   const isCoarsePointer = useCoarsePointer();
@@ -445,6 +458,7 @@ export function PlayerControls({
         aria-hidden="true"
         className="pointer-events-none invisible absolute h-px w-[1rem]"
       />
+      {labPanel}
       {dock && getAmbientSource ? (
         <AmbientLetterbox
           getSource={getAmbientSource}
@@ -526,6 +540,7 @@ export function PlayerControls({
               buffered={buffered}
               chapters={chapters}
               regions={regions}
+              matchTicks={matchTicks}
               trickplay={trickplay}
               trickplayUpdatedAt={trickplayUpdatedAt}
               onTrickplayError={onTrickplayError}
@@ -577,6 +592,7 @@ export function PlayerControls({
               <TitleBlock {...titleProps} />
             )}
             {subtitleMenu}
+            {labControl}
             {qualityMenu}
             <button
               type="button"
@@ -626,6 +642,7 @@ export function PlayerControls({
               )}
               {subtitleMenu}
               <ChaptersMenu chapters={chapters ?? []} currentTime={currentTime} onSeek={onSeek} />
+              {labControl}
               <span aria-hidden="true" className="mx-1.5 h-6 w-px bg-white/15" />
               {qualityMenu}
               <MoreMenu

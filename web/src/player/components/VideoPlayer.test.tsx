@@ -1,9 +1,12 @@
-import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
+import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { PlayerConfigProvider, type PlayerConfig } from "../context/PlayerConfigContext";
 import type { WatchTogetherRoomConnectionResult } from "../hooks/useWatchTogetherRoomConnection";
+import { saveLabReturn } from "../labReturn";
 import { fixturePlanV3, fixtureSubtitleInventoryItemV3 } from "../protocol-v3.fixtures";
 import type {
   PlaybackRealtimeCommandEnvelope,
@@ -131,6 +134,13 @@ vi.mock("../bandwidth-probe", async (importOriginal) => {
   };
 });
 vi.mock("../hooks/useKeyboardShortcuts", () => ({ useKeyboardShortcuts: vi.fn() }));
+// The lab branch's dialogue overlays read the profile through React Query,
+// which these tests do not mount.
+// The Story sheet still uses the module's helpers, so only the overlays are replaced.
+vi.mock("./LabDialogueOverlays", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./LabDialogueOverlays")>()),
+  LabDialogueOverlays: () => null,
+}));
 vi.mock("../hooks/useRemuxSeeking", () => ({
   useRemuxSeeking: () => ({ handleSeek: playerSeek }),
 }));
@@ -241,11 +251,23 @@ vi.mock("./PlayerControls", () => ({
       onFullscreenToggle?: () => void;
       videoFit?: VideoFitMode;
       onVideoFitToggle?: () => void;
+      labPanel?: ReactNode;
     }) => {
       controls.current = props;
-      return null;
+      // The lab branch's Story sheet is the controls' panel.
+      return props.labPanel ?? null;
     },
   ),
+}));
+// The Story sheet shows to an administrator only, and reads its routes through
+// the session fetch, which answers "not found" here.
+const labAdmin = vi.hoisted(() => ({ value: false }));
+vi.mock("@/hooks/useIsActingAdmin", () => ({ useIsActingAdmin: () => labAdmin.value }));
+vi.mock("@/api/client", async () => ({
+  ...(await vi.importActual<typeof import("@/api/client")>("@/api/client")),
+  fetchWithSession: vi.fn(async () => ({
+    res: { ok: false, status: 404, json: async () => null },
+  })),
 }));
 
 const playerConfig: PlayerConfig = {
@@ -256,8 +278,20 @@ const playerConfig: PlayerConfig = {
   getProfileToken: () => null,
 };
 
+// The player reads a search's matches through the query client, as the app provides.
+const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
 function wrapper({ children }: { children: ReactNode }) {
-  return createElement(PlayerConfigProvider, { config: playerConfig, children });
+  return createElement(
+    QueryClientProvider,
+    { client: queryClient },
+    // The Story sheet reads the address, as it does under the app's router.
+    createElement(
+      MemoryRouter,
+      null,
+      createElement(PlayerConfigProvider, { config: playerConfig, children }),
+    ),
+  );
 }
 
 const directPlan = fixturePlanV3({
@@ -2439,5 +2473,98 @@ describe("VideoPlayer intro auto-skip", () => {
     await playTo(101, { lineSeconds: 100.5 });
 
     expect(onSeek).not.toHaveBeenCalled();
+  });
+});
+
+describe("VideoPlayer back from another video", () => {
+  const left = {
+    fileId: 7,
+    toFileId: 9,
+    href: "/watch/episode-7?t=589",
+    label: "S1 · E1 · 9:49",
+    shortLabel: "S1 · E1",
+    paused: true,
+    tab: null,
+    marks: null,
+  } as const;
+
+  beforeEach(() => {
+    sessionStorage.clear();
+    labAdmin.value = true;
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+    vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    cleanup();
+    labAdmin.value = false;
+    vi.restoreAllMocks();
+  });
+
+  async function loadedPlayer() {
+    const rendered = renderPlayer();
+    const video = rendered.container.querySelector("video")!;
+    await waitFor(() => expect(video.src).not.toBe(""));
+    fireEvent.loadedMetadata(video);
+    return video;
+  }
+
+  it("pauses a start that plays after its first frame, when the viewer left paused", async () => {
+    saveLabReturn(left);
+    const video = await loadedPlayer();
+    const pause = vi.mocked(HTMLMediaElement.prototype.pause);
+    pause.mockClear();
+
+    // The first frame is not yet the start's play: a pause now does nothing.
+    video.currentTime = 589;
+    fireFrameTimeUpdate(video);
+    expect(pause).not.toHaveBeenCalled();
+
+    Object.defineProperty(video, "paused", { configurable: true, value: false });
+    fireEvent.play(video);
+
+    await waitFor(() => expect(pause).toHaveBeenCalled());
+  });
+
+  it("opens the sheet it left open once the player has a frame, with its Ask answer", async () => {
+    sessionStorage.setItem(
+      "silo-lab-ask:7",
+      JSON.stringify({
+        question: "",
+        asked: {
+          question: "Why did she leave?",
+          at: 555,
+          phase: "done",
+          data: {
+            answer: "She was fired [1].",
+            sources: [
+              {
+                n: 1,
+                file_id: 7,
+                content_id: "episode-7",
+                season: 1,
+                episode: 1,
+                start_seconds: 500,
+                text: "You are fired.",
+              },
+            ],
+            through_seconds: 555,
+            episodes: 1,
+          },
+        },
+        followed: null,
+      }),
+    );
+    saveLabReturn({ ...left, paused: false, tab: "ask" });
+    const video = await loadedPlayer();
+    // The playhead still reads 0 before the first frame, which would drop the answer.
+    expect(screen.queryByRole("heading", { name: "Story" })).toBeNull();
+
+    video.currentTime = 589;
+    fireFrameTimeUpdate(video);
+
+    expect(await screen.findByText("Why did she leave?")).toBeInTheDocument();
+    expect(screen.getByText(/AI answer/)).toBeInTheDocument();
   });
 });

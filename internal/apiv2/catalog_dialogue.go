@@ -53,6 +53,7 @@ type DialogueHit struct {
 	Title                 string         `json:"title,omitempty" doc:"The episode's title; absent for a movie" example:"Episode title"`
 	VersionName           string         `json:"version_name,omitempty" doc:"Names the version when the title has more than one playable file for this movie or episode" example:"Extended"`
 	PresentationPartIndex int            `json:"presentation_part_index,omitempty" doc:"The part of a multi-part movie"`
+	DurationSeconds       int            `json:"duration_seconds,omitempty" doc:"The length of the file in seconds; absent when the file has not been probed" example:"2640"`
 	StartSeconds          float64        `json:"start_seconds" doc:"When the matched line appears, in seconds from the start of the video" example:"1122.4"`
 	EndSeconds            float64        `json:"end_seconds" doc:"When the matched line goes away" example:"1125"`
 	UserData              *WatchRollup   `json:"user_data,omitempty" doc:"The profile's watch state of this movie or episode"`
@@ -188,7 +189,7 @@ func dialogueInput(in *CatalogItemDialogueInput) (query, language string, p *Pro
 func dialogueHitOf(h handlers.DialogueHit) DialogueHit {
 	out := DialogueHit{
 		ContentID: h.ContentID, FileID: IDFromInt(int64(h.FileID)), VersionName: h.VersionName, PresentationPartIndex: h.PartIndex,
-		StartSeconds: dialogueSeconds(h.Start), EndSeconds: dialogueSeconds(h.End), UserData: watchRollupOf(h.UserData),
+		DurationSeconds: h.DurationSeconds, StartSeconds: dialogueSeconds(h.Start), EndSeconds: dialogueSeconds(h.End), UserData: watchRollupOf(h.UserData),
 		Lines: make([]DialogueLine, len(h.Lines)),
 	}
 	if h.IsEpisode {

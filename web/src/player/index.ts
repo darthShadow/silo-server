@@ -6,6 +6,7 @@ export type { PlayerConfig } from "./context/PlayerConfigContext";
 export { WatchPage } from "./components/WatchPage";
 export type {
   WatchPageProps,
+  LineMarks,
   PlayerChapter,
   PlayerFileVersion,
   PlayerSubtitleInfo,

@@ -73,6 +73,7 @@ import type {
   PlayerPictureInPictureChange,
   PlayerPlaybackStateChange,
 } from "@/player/types";
+import { PlayerLoadingCover } from "@/player/components/PlayerLoadingCover";
 import { useSeriesEpisodes } from "@/player/hooks/useSeriesEpisodes";
 import { formatTime } from "@/player/utils/formatTime";
 import { storage } from "@/utils/storage";
@@ -254,6 +255,7 @@ function buildWatchLocationState(request: WatchRouteRequest) {
     request.audioTrackIndex == null &&
     request.prePlaySubtitleMode == null &&
     request.prePlaySubtitleSelection == null &&
+    request.lineMarks == null &&
     !request.versionPicked
   ) {
     return undefined;
@@ -261,6 +263,7 @@ function buildWatchLocationState(request: WatchRouteRequest) {
 
   return {
     watchReturnHref: request.returnHref,
+    lineMarks: request.lineMarks,
     audioTrackIndex: request.audioTrackIndex,
     prePlaySubtitleMode: request.prePlaySubtitleMode,
     prePlaySubtitleSelection: request.prePlaySubtitleSelection ?? null,
@@ -268,8 +271,18 @@ function buildWatchLocationState(request: WatchRouteRequest) {
   };
 }
 
-function PlaybackPreparingScreen() {
+/**
+ * `sameCover` is for a play that started from a line of a search (the lab): the
+ * stages after this one show the player's black cover with its spinner, so this
+ * one does too, and the viewer sees one loading view, not three.
+ */
+function PlaybackPreparingScreen({ sameCover = false }: { sameCover?: boolean }) {
   const t = useT();
+  if (sameCover) {
+    return (
+      <PlayerLoadingCover label={t("web.player.watch.preparing")} className="fixed inset-0 z-50" />
+    );
+  }
   return (
     <div
       className="bg-background fixed inset-0 z-50 flex items-center justify-center px-6"
@@ -1321,7 +1334,7 @@ function WatchPlaybackHostContent() {
       return <PlaybackUnavailableScreen error={error} onBack={() => navigate(-1)} />;
     }
 
-    return <PlaybackPreparingScreen />;
+    return <PlaybackPreparingScreen sameCover={request.lineSeconds != null} />;
   }
 
   // The player has its title's detail from here on, and `error` may still be
@@ -1401,7 +1414,13 @@ function WatchPlaybackHostContent() {
   return (
     <PlayerConfigProvider config={playerConfig}>
       {(isForeground || isPostRoll) && <WatchPlaybackTitle title={activeItem.title} />}
-      <Suspense fallback={isForeground || isPostRoll ? <PlaybackPreparingScreen /> : null}>
+      <Suspense
+        fallback={
+          isForeground || isPostRoll ? (
+            <PlaybackPreparingScreen sameCover={request.lineSeconds != null} />
+          ) : null
+        }
+      >
         <WatchIssueReport
           kind={watchPageProps.reportKind}
           contentId={watchPageProps.contentId}

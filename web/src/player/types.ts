@@ -305,6 +305,32 @@ export interface PlayerBackdrop {
   thumbhash?: string;
 }
 
+/**
+ * Lab branch only: the Find a line search that started a file, passed from the
+ * search to the player in navigation state. The player reads every match of the
+ * query in that file's episode and draws a tick at each; `times` is what the
+ * list had loaded, which stands in until that read answers.
+ */
+export interface LineMarks {
+  fileId: number;
+  /** The movie's or episode's content ID, which the player searches again. */
+  contentId: string;
+  /** What was searched, shown in the chip. */
+  query: string;
+  /** The subtitle language the search used, when the viewer picked one. */
+  language?: string;
+  /** Seconds from the start of the file, ascending, at least one. */
+  times: number[];
+}
+
+/** One match of a search in the playing file, drawn as a seek-bar tick. */
+export interface MatchTick {
+  /** Seconds from the start of the file. */
+  time: number;
+  /** The line, shown when the pointer is on the tick. */
+  text?: string;
+}
+
 /** Props for the top-level WatchPage component. */
 export interface WatchPageProps {
   contentId: string;
@@ -328,6 +354,8 @@ export interface WatchPageProps {
   forceInitialPosition?: boolean;
   /** The line a jump was started for; the recap or intro holding it is not auto-skipped. */
   lineSeconds?: number;
+  /** Lab branch only: ticks for the lines of a search, on the file the search played. */
+  lineMarks?: LineMarks;
   qualityPreference?: string | null;
   /** Bandwidth cap in kbps from playback.max_bitrate_kbps; null/undefined is uncapped. */
   maxBitrateKbps?: number | null;

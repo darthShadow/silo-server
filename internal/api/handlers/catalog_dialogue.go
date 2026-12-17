@@ -55,6 +55,8 @@ type DialogueHit struct {
 	// VersionName is set when the title lists more than one file for this
 	// movie or episode.
 	VersionName string
+	// DurationSeconds is the file's length, 0 when it has not been probed.
+	DurationSeconds int
 	// PartIndex is the presentation part of a multi-part movie, 0 otherwise.
 	PartIndex int
 	Start     time.Duration
@@ -126,7 +128,7 @@ func (h *CatalogResourceHandler) SearchDialogue(ctx context.Context, v ItemViewe
 	for i, hit := range result.Hits {
 		f := hit.File
 		dh := DialogueHit{ContentID: f.EpisodeID, FileID: f.File.ID, IsEpisode: f.EpisodeID != "", PartIndex: f.PartIndex,
-			Start: hit.Start, End: hit.End, Lines: hit.Lines}
+			DurationSeconds: f.File.Duration, Start: hit.Start, End: hit.End, Lines: hit.Lines}
 		if dh.IsEpisode {
 			dh.SeasonNumber, dh.EpisodeNum, dh.EpisodeTitle = f.Season, f.Episode, f.EpisodeTitle
 		} else {

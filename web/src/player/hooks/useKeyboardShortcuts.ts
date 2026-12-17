@@ -32,6 +32,9 @@ export function useKeyboardShortcuts(
       // and backdrop buttons sit beside the menu element, so they carry
       // data-player-menu.
       if (target.closest?.('dialog, [role="menu"], [role="dialog"], [data-player-menu]')) return;
+      // Lab branch only: the Story button and the Recap chip press with
+      // Space, which must not also toggle playback.
+      if (e.key === " " && target.closest?.("[data-own-keys]")) return;
 
       const video = videoRef.current;
       if (!video) return;

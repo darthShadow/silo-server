@@ -2,6 +2,7 @@ import type { Profile, WatchDetail } from "@/api/types";
 import type {
   EpisodeRef,
   IntroSkipMode,
+  LineMarks,
   PrePlaySubtitleSelection,
   PlayerSubtitleInfo,
   PlayerSubtitleTrackSignature,
@@ -34,6 +35,8 @@ export interface WatchRouteRequest {
    * says. Absent for every other start.
    */
   lineSeconds?: number;
+  /** Lab branch only: the lines of the search that started this, as seek-bar ticks. */
+  lineMarks?: LineMarks;
   audioTrackIndex?: number;
   prePlaySubtitleMode?: "auto" | "off" | "explicit";
   prePlaySubtitleSelection?: PrePlaySubtitleSelection | null;
@@ -53,6 +56,7 @@ export interface WatchPlaybackStartInput {
   restart?: boolean;
   startSeconds?: number;
   lineSeconds?: number;
+  lineMarks?: LineMarks;
   audioTrackIndex?: number;
   prePlaySubtitleMode?: "auto" | "off" | "explicit";
   prePlaySubtitleSelection?: PrePlaySubtitleSelection | null;
@@ -117,6 +121,7 @@ export function createWatchRouteRequest({
   restart = false,
   startSeconds,
   lineSeconds,
+  lineMarks,
   audioTrackIndex,
   prePlaySubtitleMode,
   prePlaySubtitleSelection,
@@ -133,6 +138,8 @@ export function createWatchRouteRequest({
     restart,
     startSeconds,
     lineSeconds,
+    // Not in the request key: ticks never start a new playback.
+    lineMarks,
     audioTrackIndex,
     prePlaySubtitleMode,
     prePlaySubtitleSelection,
@@ -482,6 +489,7 @@ export function buildWatchPageProps({
     initialPosition,
     forceInitialPosition: request.restart || request.startSeconds != null,
     lineSeconds: request.lineSeconds,
+    lineMarks: request.lineMarks,
     qualityPreference,
     explicitAudioTrackIndex: request.audioTrackIndex ?? null,
     initialSubtitleTrackIndexByFileId: initialSubtitleTrackIndexes.start,

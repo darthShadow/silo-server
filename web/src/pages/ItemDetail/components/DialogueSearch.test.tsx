@@ -5,7 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import DialogueSearch from "./DialogueSearch";
 
-const mocks = vi.hoisted(() => ({ v2: vi.fn(), startPlayback: vi.fn() }));
+const mocks = vi.hoisted(() => ({ v2: vi.fn(), startPlayback: vi.fn(), admin: false }));
+
+vi.mock("@/hooks/useIsActingAdmin", () => ({ useIsActingAdmin: () => mocks.admin }));
 
 vi.mock("@/api/v2/request", async () => ({
   ...(await vi.importActual<typeof import("@/api/v2/request")>("@/api/v2/request")),
@@ -75,6 +77,7 @@ describe("DialogueSearch", () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
     mocks.v2.mockReset();
     mocks.startPlayback.mockReset();
+    mocks.admin = false;
   });
 
   afterEach(() => {
@@ -116,8 +119,13 @@ describe("DialogueSearch", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Show more" }));
 
     // The panel asks only the first page again, so a later page's preparing
-    // count neither polls nor hides Show more.
-    expect(await screen.findByText("Hello there again")).toBeInTheDocument();
+    // count neither polls nor hides Show more. The found words are marked, so the
+    // line's text is split across elements.
+    expect(
+      await screen.findByText(
+        (_, node) => node?.tagName === "P" && node.textContent === "Hello there again",
+      ),
+    ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Show more" })).toBeInTheDocument();
     expect(screen.queryByText(/Reading subtitles for/)).toBeNull();
   });
@@ -126,7 +134,7 @@ describe("DialogueSearch", () => {
     mocks.v2.mockResolvedValue(answer({ ready: 1 }));
     await search("hello there");
 
-    fireEvent.click(await screen.findByRole("button", { name: "Play" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Play/ }));
 
     expect(mocks.startPlayback).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -135,9 +143,34 @@ describe("DialogueSearch", () => {
         versionPicked: true,
         startSeconds: 60,
         lineSeconds: 62,
+        // One line is enough: the player reads the rest of the episode's matches.
+        lineMarks: expect.objectContaining({ fileId: 11, contentId: "episode-1", times: [62] }),
       }),
       "viewer",
     );
+  });
+
+  it("shows five lines first and the loaded rest behind Show more", async () => {
+    const lines = [1, 2, 3, 4, 5, 6, 7].map((n) => hit(n * 100, `Hello there ${n}`));
+    mocks.v2.mockResolvedValue(answer({ ready: 1 }, lines));
+    await search("hello there");
+
+    expect(await screen.findAllByRole("button", { name: /^Play/ })).toHaveLength(5);
+
+    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+
+    expect(screen.getAllByRole("button", { name: /^Play/ })).toHaveLength(7);
+  });
+
+  it("offers the lab's other modes to an administrator only", async () => {
+    mocks.v2.mockResolvedValue(answer({ ready: 1 }));
+    await search("hello there");
+    expect(screen.queryByRole("button", { name: "Describe" })).toBeNull();
+    cleanup();
+
+    mocks.admin = true;
+    await search("hello there");
+    expect(await screen.findByRole("button", { name: "Describe" })).toBeInTheDocument();
   });
 
   it("lists two lines that start together without a key clash", async () => {
@@ -148,7 +181,7 @@ describe("DialogueSearch", () => {
 
     await search("hello there");
 
-    expect(await screen.findAllByRole("button", { name: "Play" })).toHaveLength(2);
+    expect(await screen.findAllByRole("button", { name: /^Play/ })).toHaveLength(2);
     expect(errors.mock.calls.flat().join(" ")).not.toMatch(/same key/);
     errors.mockRestore();
   });

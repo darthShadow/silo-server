@@ -1,5 +1,6 @@
 import { useContext, useEffect, useMemo } from "react";
 import { useLocation, useParams, useSearchParams } from "react-router";
+import type { LineMarks } from "@/player";
 import { WatchPlaybackControllerContext } from "@/playback/watchPlaybackContext";
 import { createWatchRouteRequest, parseStartSeconds } from "./watchRouteHelpers";
 
@@ -36,6 +37,7 @@ export default function WatchRoute() {
         downloaded_subtitle_id?: number;
       } | null;
       versionPicked?: boolean;
+      lineMarks?: LineMarks;
     } | null;
 
     return createWatchRouteRequest({
@@ -48,6 +50,7 @@ export default function WatchRoute() {
       restart: searchParams.get("restart") === "1",
       startSeconds: parseStartSeconds(searchParams.get("t")),
       lineSeconds: parseStartSeconds(searchParams.get("line")),
+      lineMarks: locationState?.lineMarks,
       audioTrackIndex: locationState?.audioTrackIndex,
       prePlaySubtitleMode: locationState?.prePlaySubtitleMode,
       prePlaySubtitleSelection: locationState?.prePlaySubtitleSelection,
