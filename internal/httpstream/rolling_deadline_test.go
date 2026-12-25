@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/darthShadow/shunpike/engine"
 )
 
 // TestStalledClientReaped proves the wrapper still bounds a genuinely stalled
@@ -96,5 +98,14 @@ func TestCompletedFullResponse(t *testing.T) {
 					got, tt.want, sw.StatusCode(), rr.Header().Get("Content-Range"), sw.BytesWritten())
 			}
 		})
+	}
+}
+
+// A direct viewer whose connection times out reaches the writer as the engine's
+// idle timeout: a dead peer, not a viewer that left.
+func TestClassifyOutcomePeerTimeout(t *testing.T) {
+	writeErr := fmt.Errorf("write: %w", engine.ErrIdleTimeout)
+	if got := ClassifyOutcome(writeErr, context.Canceled); got != OutcomePeerTimeout {
+		t.Fatalf("outcome = %q, want %q", got, OutcomePeerTimeout)
 	}
 }

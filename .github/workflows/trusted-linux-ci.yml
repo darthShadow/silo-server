@@ -117,8 +117,9 @@ jobs:
         with:
           operation: plan
 
-  # Checks that need no toolchain. They run on every change, docs included,
-  # so a check with narrow inputs runs only when those inputs change.
+  # Checks that need no toolchain beyond the runner image. They run on every
+  # change, docs included, so a check with narrow inputs runs only when those
+  # inputs change.
   repo-checks:
     name: Repository checks
     runs-on: ubuntu-24.04
@@ -198,6 +199,7 @@ jobs:
           changed scripts .github .githooks scripts omnibus Makefile '*.sh' '*.bash'
           changed observability deploy/observability Makefile
           changed omnibus omnibus
+          changed directconn internal/directconn
       - name: Lint workflows and shell scripts, and test the CI tools
         if: steps.changed.outputs.scripts == 'true'
         shell: bash
@@ -236,6 +238,12 @@ jobs:
           printf '::stop-commands::%s\n' "$marker"
           trap 'printf "\n::%s::\n" "$marker"' EXIT
           make verify-prometheus-rules
+      - name: Check the API host handover model
+        if: steps.changed.outputs.directconn == 'true'
+        shell: bash
+        run: |
+          export PATH="${JAVA_HOME_21_X64:?}/bin:$PATH"
+          internal/directconn/formal/host_handover/run.sh "$RUNNER_TEMP/host-handover"
 
   # There is no separate vet job: go test runs a subset of vet on every package
   # it builds, and lint runs all of vet on the packages with changed files.

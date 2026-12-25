@@ -3704,6 +3704,10 @@ func newChiRouter(deps Dependencies) chi.Router {
 	if deps.DirectCoordination != nil {
 		v2deps.DirectCoordination = deps.DirectCoordination
 	}
+	v2deps.AutomaticSpeedTestsOff = func() bool {
+		cfg := deps.CurrentConfig()
+		return cfg != nil && cfg.Playback.AutomaticBandwidthProbeOff
+	}
 	if deps.TaskManager != nil && deps.DB != nil {
 		v2deps.AdminTasks = deps.TaskManager
 		v2deps.AdminTaskMetrics = metadata.NewRefreshDebtRepository(deps.DB)

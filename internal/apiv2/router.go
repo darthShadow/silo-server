@@ -576,6 +576,10 @@ type Dependencies struct {
 	// ItemCollections answers a title page's "Also in" row
 	// (*handlers.ItemCollections).
 	ItemCollections ItemCollectionService
+	// AutomaticSpeedTestsOff reports that the administrator turned automatic
+	// speed tests off, which stops the speed check of direct connections. Nil
+	// means they are on.
+	AutomaticSpeedTestsOff func() bool
 
 	// bodyReadTimeout overrides BodyReadTimeout; tests use it to exercise the
 	// 408 boundary without waiting for the production deadline.

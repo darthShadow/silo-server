@@ -185,7 +185,7 @@ func TestAwaitDeviceRejectsWithdrawalBeforeConfirmation(t *testing.T) {
 			t.Fatal("fixture has no arrival generation")
 		}
 		remove := time.AfterFunc(50*time.Millisecond, func() {
-			if err := f.store.DeleteDevice(t.Context(), deviceRef(7, "tv")); err != nil {
+			if err := deleteDevice(t.Context(), f.store, deviceRef(7, "tv")); err != nil {
 				t.Errorf("withdraw: %v", err)
 			}
 			confirmDevice(f, p.NodeKey)

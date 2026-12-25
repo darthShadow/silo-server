@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/darthShadow/shunpike/coordination/server"
 )
 
 // ErrDraining is returned by Enroll once the server has begun to shut down.
@@ -43,24 +45,21 @@ func (s *Service) beginStop() {
 }
 
 // closeForShutdown runs after the HTTP/3 server has drained: it closes the region
-// and every signaling stream, removes the API host entry when this replica ran
-// the engine, and wakes any netmap that began to hold in the meantime. Another
-// replica's host entry is never removed, which is why a replica that never ran
-// the engine passes ranEngine false. A removal the store refuses because another
-// process now holds the engine lease leaves that successor's entry; it is
-// logged, not a shutdown failure.
-func (c *Coordination) closeForShutdown(ranEngine bool) error {
+// and every signaling stream, removes the API host entry that one of owners
+// holds, and wakes any netmap that began to hold in the meantime. owners are this
+// process's claims of the host, so another replica's entry is never removed. A
+// removal the store refuses because another process now holds the engine lease
+// leaves that successor's entry; it is logged, not a shutdown failure.
+func (c *Coordination) closeForShutdown(owners []server.HostOwner) error {
 	err := c.Close()
-	if ranEngine {
-		ctx, cancel := context.WithTimeout(context.Background(), hostDeleteTimeout)
-		defer cancel()
-		switch deleteErr := c.srv.DeleteHost(ctx, coordinationHostLabel); {
-		case deleteErr == nil:
-		case errors.Is(deleteErr, errNotLeaseHolder):
-			c.log.InfoContext(ctx, "direct connections: API host entry left to the engine lease's new holder", "component", "directconn")
-		default:
-			err = errors.Join(err, fmt.Errorf("remove the API host entry: %w", deleteErr))
-		}
+	ctx, cancel := context.WithTimeout(context.Background(), hostDeleteTimeout)
+	defer cancel()
+	switch deleteErr := c.removeHost(ctx, owners); {
+	case deleteErr == nil:
+	case errors.Is(deleteErr, errNotLeaseHolder):
+		c.log.InfoContext(ctx, "direct connections: API host entry left to the engine lease's new holder", "component", "directconn")
+	default:
+		err = errors.Join(err, fmt.Errorf("remove the API host entry: %w", deleteErr))
 	}
 	c.srv.WakeAll()
 	return err

@@ -255,6 +255,8 @@ python3 .github/actions/ci-tools/test_ci_tools.py   # when CI tools change
 make verify-bidi
 make verify-migrations              # BASE_REF=origin/<pr-base> when not main
 make verify-prometheus-rules        # when deploy/observability changes
+internal/directconn/formal/host_handover/run.sh \
+  "$(mktemp -d)"                    # when internal/directconn changes; Linux, Java 11 or newer
 ```
 
 The Web lint gate uses ESLint's bulk suppressions for existing findings.
@@ -289,7 +291,7 @@ inputs change.
   Linux never compiles.
 - `Web` lints, typechecks and builds in one job. `Web test` splits the suite over
   two runners.
-- `Repository checks` needs no toolchain and runs on every pull request.
+- `Repository checks` needs no toolchain beyond the runner image and runs on every pull request.
 
 A daily [security audit](.github/workflows/security-audit.yml) runs govulncheck
 and `pnpm audit`, because advisories appear without a commit.

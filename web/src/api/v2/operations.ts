@@ -526,6 +526,8 @@ export const v2Operations = {
   "GET /api/v2/diagnostics/capabilities": "getDiagnosticsCapabilities",
   "GET /api/v2/direct-connections/netmap": "getDirectConnectionNetmap",
   "GET /api/v2/direct-connections/signal": "connectDirectConnectionSignal",
+  "GET /api/v2/direct-connections/speed-test/down": "downloadDirectConnectionSpeedTest",
+  "GET /api/v2/direct-connections/speed-test/ping": "pingDirectConnectionSpeedTest",
   "GET /api/v2/direct-download": "getDirectDownload",
   "GET /api/v2/direct-download-proxy": "getDirectDownloadProxy",
   "GET /api/v2/docs": "getAPIDocs",

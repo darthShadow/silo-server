@@ -180,10 +180,15 @@ func (t *pathTracker) confirmedLive(k protocol.NodeKey) bool {
 
 // enginePeers converts peer cache entries into the engine's peer set. A device's
 // netmap confirmation of this host is not part of the entry, and nothing in the
-// engine's path rule reads it.
-func enginePeers(entries []server.PeerEntry) []engine.Peer {
+// engine's path rule reads it. An entry under self, the engine's own key, is
+// left out: an older replica can still enroll that key, and SetPeers refuses a
+// whole list that holds it.
+func enginePeers(entries []server.PeerEntry, self protocol.NodeKey) []engine.Peer {
 	peers := make([]engine.Peer, 0, len(entries))
 	for _, e := range entries {
+		if e.NodeKey == self {
+			continue
+		}
 		peers = append(peers, engine.Peer{NodeKey: e.NodeKey, DiscoKey: e.DiscoKey, Endpoints: e.Endpoints, Expires: e.Expires})
 	}
 	return peers
@@ -241,6 +246,11 @@ func (s *Service) coordination() (*Coordination, *pathTracker) {
 // and the store confirms it. It reads no store, so a slow store never holds a
 // peer update. A wake while one is pending is dropped.
 func (s *Service) directoryEvents(ctx context.Context, d *server.Directory, sweepWake chan<- struct{}) {
+	// A secret that gives no key gives no engine either.
+	var self protocol.NodeKey
+	if key, err := apiNodeKey(s.cfg.SecretKey); err == nil {
+		self = key.Public()
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -250,7 +260,7 @@ func (s *Service) directoryEvents(ctx context.Context, d *server.Directory, swee
 			if _, paths := s.coordination(); paths != nil {
 				paths.setDevices(entries)
 			}
-			if err := s.SetPeers(enginePeers(entries)); err != nil {
+			if err := s.SetPeers(enginePeers(entries, self)); err != nil {
 				s.cfg.Logger.WarnContext(ctx, "direct connections: peer update failed", "component", "directconn", "error", err)
 			}
 			select {

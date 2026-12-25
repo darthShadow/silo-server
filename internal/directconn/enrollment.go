@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -167,10 +168,11 @@ type Enrollment struct {
 
 // Enroll reserves or renews the device's lease and returns its ticket. It
 // returns server.ErrDeviceLimit when the account has no free slot,
-// server.ErrNodeKeyConflict when another device holds the node key, ErrDraining
-// once the server has begun to shut down, an error for a request that names no
-// login session, and an error wrapping server.ErrUnavailable when the store
-// cannot answer, the read of the stored entry included. When the write itself
+// server.ErrNodeKeyConflict when another device or a live host holds the node
+// key, ErrDraining once the server has begun to shut down, an error for a
+// request that names no login session, and an error wrapping
+// server.ErrUnavailable when the store cannot answer, the read of the stored
+// entry included. When the write itself
 // returns such an error, the store may have applied it, so Enroll withdraws the
 // entry that write would have made before it returns. A new node key for a
 // device that is already enrolled replaces the entry and drops the old key.
@@ -595,11 +597,17 @@ func (c *Coordination) revoke(ctx context.Context, userID int, selected func(ser
 		if !selected(d) {
 			return nil
 		}
-		if err := c.srv.Withdraw(ctx, d.Ref); err != nil {
-			return err
+		keys, err := c.srv.Withdraw(ctx, d.Ref)
+		// A withdrawal that found no entry names no key; the listed one is
+		// still forgotten here.
+		if err == nil && !slices.Contains(keys, d.NodeKey) {
+			keys = append(keys, d.NodeKey)
 		}
-		c.removed(d.NodeKey, protocol.NodeKey{})
-		return nil
+		// The keys read are evicted on an error too.
+		for _, key := range keys {
+			c.removed(key, protocol.NodeKey{})
+		}
+		return err
 	})
 }
 

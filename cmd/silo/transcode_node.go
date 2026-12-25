@@ -271,6 +271,7 @@ func runTranscodeNode() {
 	}
 	_, adjustments := tuning.Parse(os.Getenv)
 	tuning.LogAdjustments(appCtx, adjustments)
+	tuning.LogDeprecations(appCtx, os.Getenv)
 	netadmin.LogState(appCtx)
 	// A Mac tells the core its own address, so a paired node is confirmed
 	// and a node whose address changes is followed (nodepairing).

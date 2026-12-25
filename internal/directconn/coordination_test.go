@@ -2,6 +2,7 @@ package directconn
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/netip"
 	"testing"
@@ -148,6 +149,16 @@ func TestConfirmationRenewal(t *testing.T) {
 	})
 }
 
+// deleteDevice removes the stored entry behind the server's back.
+func deleteDevice(ctx context.Context, store CoordinationStore, ref server.DeviceRef) error {
+	d, err := store.Device(ctx, ref, time.Now())
+	if err != nil {
+		return err //nolint:wrapcheck // The test reports the store's own error.
+	}
+	_, err = store.DeleteDeviceIf(ctx, ref, d.NodeKey, d.Policy, time.Now())
+	return err //nolint:wrapcheck // The test reports the store's own error.
+}
+
 func TestPeerCacheRevocation(t *testing.T) {
 	setup := func(t *testing.T) (*hostFixture, server.Principal) {
 		f := newHostFixture(t, "enabled")
@@ -162,7 +173,7 @@ func TestPeerCacheRevocation(t *testing.T) {
 			f, principal := setup(t)
 			defer f.cleanup()
 			// The store changes without this replica's cache hearing of it.
-			if err := f.store.DeleteDevice(t.Context(), principal.Ref); err != nil {
+			if err := deleteDevice(t.Context(), f.store, principal.Ref); err != nil {
 				t.Fatal(err)
 			}
 			time.Sleep(10*time.Second + time.Second) //nolint:forbidigo // One Directory refresh.

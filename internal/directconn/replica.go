@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -71,8 +72,7 @@ func (s *Service) projectDirect(features []Feature, enabled bool) {
 }
 
 // The census has one notification reader. Each notification wakes the
-// lifecycle, also before the first snapshot exists, so a lease operation that
-// completes a pending restart reaches it.
+// lifecycle, also before the first snapshot exists.
 func (s *Service) replicaEvents() {
 	defer close(s.replicaEventsDone)
 	for {
@@ -111,6 +111,10 @@ type replicaMonitor struct {
 	// the engine to run; both are zero values without a grant.
 	grant     uint64
 	holdUntil time.Time
+	// published is the window of grant and deadline for readers that must not
+	// take mu, such as the packet fence. Writers update it under mu, with grant
+	// and deadline, through publishWindow.
+	published atomic.Pointer[leaseWindow]
 	changed   chan struct{}
 	stop      chan context.Context
 	done      chan struct{}
@@ -125,10 +129,6 @@ type replicaMonitor struct {
 	// running and used belong to the goroutine that calls start and halt.
 	running bool
 	used    bool
-
-	// leaseOK counts successful lease renewals and acquisitions. A pending
-	// engine restart waits for it to rise past its value at the exit.
-	leaseOK uint64
 }
 
 func newReplicaMonitor(presence replicaPresence, lease *redisEngineLease, logger *slog.Logger) *replicaMonitor {
@@ -154,18 +154,38 @@ func (m *replicaMonitor) snapshot() ReplicaGate {
 	return replicaGate(m.lease != nil, m.count, m.censusErr, held, pending)
 }
 
+// leaseWindow is one published pair of the open grant and the instant its lease
+// stops permitting packets. A published window is never modified.
+type leaseWindow struct {
+	grant uint64
+	until time.Time
+}
+
 // window returns the open grant and the instant its lease stops permitting
-// packets. The packet fence binds to the grant an engine started under.
+// packets. The packet fence binds to the grant an engine started under and calls
+// this per packet, so it reads the pair published by publishWindow and takes no
+// lock.
 func (m *replicaMonitor) window() (grant uint64, until time.Time) {
+	if w := m.published.Load(); w != nil {
+		return w.grant, w.until
+	}
+	return 0, time.Time{}
+}
+
+// settledWindow returns the grant and deadline under the monitor lock, so it
+// waits for an update that has accepted a renewal to publish it. Only a reader
+// that finds the published window ended calls it.
+func (m *replicaMonitor) settledWindow() (grant uint64, until time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.grant, m.deadline
 }
 
-func (m *replicaMonitor) leaseSuccesses() uint64 {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.leaseOK
+// publishWindow makes the current grant and deadline visible to window. Every
+// code path that changes m.grant or m.deadline calls it before it releases m.mu,
+// so the published pair is the pair the lock protects.
+func (m *replicaMonitor) publishWindow() {
+	m.published.Store(&leaseWindow{grant: m.grant, until: m.deadline})
 }
 
 // start runs the census and lease until halt. Only the lifecycle calls it.
@@ -198,6 +218,7 @@ func (m *replicaMonitor) halt(ctx context.Context) error {
 	m.mu.Lock()
 	m.count, m.censusErr, m.held, m.pending = 0, nil, false, true
 	m.deadline, m.holdUntil, m.grant = time.Time{}, time.Time{}, 0
+	m.publishWindow()
 	m.mu.Unlock()
 	return m.stopErr
 }
@@ -291,18 +312,16 @@ func (m *replicaMonitor) update(ctx context.Context) (leaseFailed bool) {
 	now := time.Now()
 	pending := true
 	var leaseErr error
-	var succeeded, renewed bool
+	var renewed bool
 	// The deadline of the grant this update renews, read before the renewal moves it.
 	expires := m.lease.lastRenew.Add(engineLeaseSelfStop)
 	if !m.lease.lastRenew.IsZero() {
-		succeeded, leaseErr = m.lease.renew(leaseCtx, now)
-		renewed = succeeded
+		renewed, leaseErr = m.lease.renew(leaseCtx, now)
 	}
 	if m.lease.lastRenew.IsZero() && censusErr == nil && count <= 1 {
 		var acquired bool
 		acquired, _, leaseErr = m.lease.acquire(leaseCtx, now)
 		pending = acquired || leaseErr != nil
-		succeeded = acquired
 	}
 	if m.runCtx.Err() != nil {
 		return false
@@ -311,10 +330,11 @@ func (m *replicaMonitor) update(ctx context.Context) (leaseFailed bool) {
 		m.logger.WarnContext(leaseCtx, "direct connections: engine lease unavailable", "component", "directconn", "error", leaseErr)
 	}
 	m.mu.Lock()
-	// The deadline is judged under the lock that the fence reads the window under.
-	// The fence reads the clock after that lock, so a renewal that commits on or
-	// just before the old deadline can still leave the fence latched while the
-	// grant stays held.
+	// The deadline is judged under the lock, and the new window is published
+	// before the lock is released. A fence that reads the old window as ended
+	// meanwhile confirms it under this lock before it latches, so it sees the
+	// renewed window, and a renewal that commits before the old deadline leaves the
+	// fence open.
 	if renewed && time.Now().After(expires) {
 		m.lease.open(m.lease.lastRenew)
 	}
@@ -322,6 +342,7 @@ func (m *replicaMonitor) update(ctx context.Context) (leaseFailed bool) {
 	m.held, m.pending = m.lease.held(time.Now()), pending
 	m.deadline = m.lease.lastRenew.Add(engineLeaseSelfStop)
 	m.grant = m.lease.grant
+	m.publishWindow()
 	// A clean grant, one that replaced a tombstone of this Redis instance, has no
 	// hold: its former holder released after its engine closed. The flag is read
 	// from the lease on every pass, so a clean grant stays clean across renewals
@@ -332,9 +353,6 @@ func (m *replicaMonitor) update(ctx context.Context) (leaseFailed bool) {
 		if !m.lease.clean {
 			m.holdUntil = m.lease.grantStart.Add(engineLeaseTTL)
 		}
-	}
-	if succeeded {
-		m.leaseOK++
 	}
 	m.mu.Unlock()
 	m.notify()

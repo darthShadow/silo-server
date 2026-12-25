@@ -83,6 +83,8 @@ type directTestEnv struct {
 	// enrolling login session answers: a live session by default.
 	sessionEnded bool
 	sessionErr   error
+	// speedTestsOff is the administrator's automatic speed tests turned off.
+	speedTestsOff bool
 }
 
 // newDirectTestEnv wires a real coordination service over the memory store,
@@ -104,6 +106,7 @@ func newDirectTestEnv(t *testing.T) *directTestEnv {
 	e.coord = coord
 	e.deps = pilotDeps(nil, nil)
 	e.deps.DirectCoordination = coord
+	e.deps.AutomaticSpeedTestsOff = func() bool { return e.speedTestsOff }
 	return e
 }
 
@@ -321,6 +324,7 @@ type directCapabilityBody struct {
 	Allowed          bool     `json:"allowed"`
 	ProtocolRevision string   `json:"protocol_revision"`
 	CoordinationURL  string   `json:"coordination_url"`
+	SpeedTestURL     string   `json:"speed_test_url"`
 	TLSPin           string   `json:"tls_pin"`
 	STUNServers      []string `json:"stun_servers"`
 	ACKDecimation    *bool    `json:"ack_decimation"`

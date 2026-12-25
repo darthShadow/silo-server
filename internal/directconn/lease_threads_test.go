@@ -5,8 +5,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"net"
-	"net/http"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,49 +12,18 @@ import (
 	"time"
 
 	"github.com/darthShadow/shunpike/engine"
-	"github.com/darthShadow/shunpike/engine/peerhttp3"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/Silo-Server/silo-server/internal/cache"
 	"github.com/Silo-Server/silo-server/internal/tuning"
 )
 
-// rigPacketConn records what reaches the engine's socket.
-type rigPacketConn struct {
-	net.PacketConn
-	reads    chan []byte
-	writes   atomic.Int32
-	segments atomic.Int32
-}
-
-func (c *rigPacketConn) ReadFrom(b []byte) (int, net.Addr, error) {
-	p, ok := <-c.reads
-	if !ok {
-		return 0, nil, net.ErrClosed
-	}
-	return copy(b, p), &net.UDPAddr{}, nil
-}
-
-func (c *rigPacketConn) WriteTo(b []byte, _ net.Addr) (int, error) {
-	c.writes.Add(1)
-	return len(b), nil
-}
-
-func (c *rigPacketConn) WriteSegments(b []byte, _ net.Addr, _ uint16) (int, error) {
-	c.segments.Add(1)
-	return len(b), nil
-}
-func (c *rigPacketConn) SupportsGSO() bool { return true }
-func (c *rigPacketConn) SupportsDF() bool  { return true }
-
-// rigEngine is a lifecycleEngine with a packet connection that can reject peer
-// lists: a peer with a zero Expires is invalid.
+// rigEngine is a lifecycleEngine that can reject peer lists: a peer with a zero
+// Expires is invalid.
 type rigEngine struct {
 	*lifecycleEngine
-	conn *rigPacketConn
 }
 
-func (e *rigEngine) PacketConn() net.PacketConn { return e.conn }
 func (e *rigEngine) SetPeers(peers []engine.Peer) error {
 	for _, p := range peers {
 		if p.Expires.IsZero() {
@@ -66,33 +33,13 @@ func (e *rigEngine) SetPeers(peers []engine.Peer) error {
 	return e.lifecycleEngine.SetPeers(peers)
 }
 
-// rigServer serves the connection it is given and blocks until Shutdown. With
-// holdShutdown set, Shutdown also waits for it to close, so a test can look at
-// the packet path while teardown is stuck.
+// rigServer counts the drains of the HTTP/3 server.
 type rigServer struct {
-	rig      *threadRig
-	stopped  chan struct{}
-	stopOnce sync.Once
+	rig *threadRig
 }
 
-func (s *rigServer) Serve(conn net.PacketConn) error {
-	s.rig.serves.Add(1)
-	s.rig.mu.Lock()
-	s.rig.served = conn
-	s.rig.mu.Unlock()
-	<-s.stopped
-	return http.ErrServerClosed
-}
-
-func (s *rigServer) Shutdown(ctx context.Context) error {
-	s.rig.mu.Lock()
-	s.rig.shutdownCtxErrs = append(s.rig.shutdownCtxErrs, ctx.Err())
-	hold := s.rig.holdShutdown
-	s.rig.mu.Unlock()
-	s.stopOnce.Do(func() { close(s.stopped) })
-	if hold != nil {
-		<-hold
-	}
+func (s *rigServer) Shutdown(context.Context) error {
+	s.rig.drains.Add(1)
 	return nil
 }
 
@@ -112,15 +59,20 @@ type threadRig struct {
 	commands  atomic.Int32
 	releases  atomic.Int32
 	newErr    atomic.Pointer[error]
+	// refuseRenew answers the next renewal 0, and cleanAcquire answers the next
+	// acquisition clean.
+	refuseRenew, cleanAcquire atomic.Bool
 
-	calls, serves, closes atomic.Int32
+	calls, drains, closes atomic.Int32
+	// holdClose, when set, keeps every engine Close waiting until it closes, so a
+	// test can look at the engine while teardown is stuck.
+	holdClose chan struct{}
 
-	mu              sync.Mutex
-	engines         []*rigEngine
-	served          net.PacketConn
-	shutdownCtxErrs []error
-	holdShutdown    chan struct{}
-	events          []string
+	mu      sync.Mutex
+	engines []*rigEngine
+	// permit is the latest engine's packet permit.
+	permit func() time.Time
+	events []string
 }
 
 type rigOptions struct {
@@ -144,8 +96,8 @@ func newThreadRig(t *testing.T, o rigOptions) *threadRig {
 	cfg.recheckInterval = -1
 	cfg.RequireRedis = o.requireOnly
 	cfg.newEngine = r.newEngine
-	cfg.newServer = func(engineHandle, peerhttp3.Policy) engineServer {
-		return &rigServer{rig: r, stopped: make(chan struct{})}
+	cfg.newServer = func(engineHandle) (engineServer, error) {
+		return &rigServer{rig: r}, nil
 	}
 	if o.redis {
 		client := redis.NewClient(&redis.Options{Addr: "127.0.0.1:6379"})
@@ -176,13 +128,17 @@ func (r *threadRig) command(ctx context.Context, cmd redis.Cmder) error {
 		if r.renewErr.Load() {
 			return errors.New("renewal unavailable")
 		}
-		if r.renewGone.Load() {
+		if r.renewGone.Load() || r.refuseRenew.Swap(false) {
 			c.SetVal(int64(0))
 			return nil
 		}
 	case leaseAcquire:
 		if r.takenBy.Load() {
 			c.SetVal(int64(0))
+			return nil
+		}
+		if r.cleanAcquire.Swap(false) {
+			c.SetVal(int64(acquireClean))
 			return nil
 		}
 	case leaseRelease:
@@ -202,23 +158,32 @@ func (r *threadRig) newEngine(_ context.Context, c engine.Config) (engineHandle,
 	}
 	e := &rigEngine{
 		lifecycleEngine: &lifecycleEngine{port: c.Port, changed: make(chan struct{}, 1), events: &r.events, eventsMu: &r.mu, id: n},
-		conn:            &rigPacketConn{reads: make(chan []byte, 8)},
 	}
 	r.mu.Lock()
 	r.engines = append(r.engines, e)
+	r.permit = c.PacketPermitDeadline
 	r.mu.Unlock()
-	return countingClose{e, &r.closes}, nil
+	return countingClose{e, r}, nil
 }
 
-// countingClose counts every Close of the wrapped engine.
+// countingClose counts every Close of the wrapped engine and applies holdClose.
 type countingClose struct {
 	*rigEngine
-	closes *atomic.Int32
+	rig *threadRig
 }
 
 func (c countingClose) Close() error {
-	c.closes.Add(1)
+	c.rig.closes.Add(1)
+	if c.rig.holdClose != nil {
+		<-c.rig.holdClose
+	}
 	return c.rigEngine.Close()
+}
+
+func (r *threadRig) packetPermit() func() time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.permit
 }
 
 func (r *threadRig) sleep(d time.Duration) {
@@ -242,8 +207,79 @@ func (r *threadRig) engineIs(step, state, reason string) {
 	}
 }
 
+// regrantClean makes the next monitor update end the grant and open a clean one,
+// as when another process took the key and released it cleanly.
+func (r *threadRig) regrantClean() {
+	r.cleanAcquire.Store(true)
+	r.refuseRenew.Store(true)
+}
+
+// replacementStaysLive checks that the second engine, and only the first one
+// closed, is live with an open packet permit, and that no further restart
+// follows.
+func (r *threadRig) replacementStaysLive() {
+	r.t.Helper()
+	for _, wait := range []time.Duration{0, 5 * time.Minute} {
+		r.sleep(wait)
+		r.engineIs("replacement", stateOn, "")
+		calls, closes, until := r.calls.Load(), r.closes.Load(), r.packetPermit()()
+		if calls != 2 || closes != 1 || !time.Now().Before(until) {
+			r.t.Fatalf("replacement after %s: engine starts=%d closes=%d, latest permit until %s, want 2 starts, 1 close and an open permit", wait, calls, closes, until)
+		}
+	}
+}
+
+// A clean re-grant ends the grant and opens the next one in one monitor update,
+// so the gate never refuses the engine, while the old engine's packet permit has
+// ended for good. Neither a running engine nor one still being built may stay on
+// the old grant, and the replacement comes up with no operator action.
+func TestCleanRegrantReplacesTheEngine(t *testing.T) {
+	t.Run("running engine", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			r := newThreadRig(t, rigOptions{redis: true, enabled: true})
+			defer shutdownService(t, r.svc)
+			r.apply()
+			r.sleep(engineLeaseTTL + 5*time.Second)
+			r.engineIs("running", stateOn, "")
+			permit := r.packetPermit()
+			r.regrantClean()
+			r.sleep(censusInterval)
+			closes, drains, until := r.closes.Load(), r.drains.Load(), permit()
+			if closes != 1 || drains != 0 || !until.IsZero() {
+				t.Fatalf("after the re-grant: closes=%d drains=%d, old permit until %s, want the old engine closed without a drain and its permit ended", closes, drains, until)
+			}
+			r.replacementStaysLive()
+		})
+	})
+	t.Run("during construction", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			r := newThreadRig(t, rigOptions{redis: true, enabled: true})
+			r.construct = 45 * time.Second
+			hold := make(chan struct{})
+			r.holdClose = hold
+			release := sync.OnceFunc(func() { close(hold) })
+			defer shutdownService(t, r.svc)
+			defer release()
+			r.apply()
+			// Construction starts when the hold ends; the next renewal falls
+			// inside it.
+			r.sleep(engineLeaseTTL + 5*time.Second)
+			r.regrantClean()
+			r.sleep(r.construct)
+			// Close is held, so a candidate that had gone live would still read on.
+			feature, closes, until := r.svc.engineFeature(), r.closes.Load(), r.packetPermit()()
+			if feature.State == stateOn || closes != 1 || !until.IsZero() {
+				t.Fatalf("engine built under an ended grant: feature=%+v closes=%d, permit until %s, want it closed without going live", feature, closes, until)
+			}
+			release()
+			r.sleep(r.construct + time.Second)
+			r.replacementStaysLive()
+		})
+	})
+}
+
 // A construction that outlasts the lease must not publish: the candidate is
-// closed unpublished and Serve never runs on it.
+// closed unpublished, and its packet permit has ended.
 func TestStartRechecksPermissionAfterConstruction(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newThreadRig(t, rigOptions{redis: true, enabled: true})
@@ -255,8 +291,11 @@ func TestStartRechecksPermissionAfterConstruction(t *testing.T) {
 		r.renewErr.Store(true)
 		// Construction ends 70 seconds in, after the lease's 60-second self-stop.
 		r.sleep(80 * time.Second)
-		if serves, closes := r.serves.Load(), r.closes.Load(); serves != 0 || closes < 1 {
-			t.Fatalf("engine built past its lease: serves=%d closes=%d, want 0 serves and the candidate closed", serves, closes)
+		if state, closes := r.svc.engineFeature().State, r.closes.Load(); state == stateOn || closes < 1 {
+			t.Fatalf("engine built past its lease: state=%s closes=%d, want it off and the candidate closed", state, closes)
+		}
+		if until := r.packetPermit()(); !until.IsZero() {
+			t.Fatalf("the candidate's packet permit runs to %s, want it ended", until)
 		}
 		if got := r.svc.engineFeature(); got.Reason == reasonEngineStartFailed || got.Reason == reasonPortBindFailed {
 			t.Fatalf("a stale candidate is not a start failure: feature=%+v", got)
@@ -304,62 +343,70 @@ func TestMonitorRunsOnDemandAndEveryEnableWaitsTheHold(t *testing.T) {
 	})
 }
 
-// Past its deadline the engine's packet path drops both directions before any
-// drain, and keeps its GSO and DF support for quic-go.
-func TestPacketPathFencedAtLeaseDeadlineBeforeDrain(t *testing.T) {
+// Past its deadline the engine's packet permit has ended while teardown is still
+// closing the engine, and a stop the lease forces runs no drain. A lease lost
+// before the deadline ends the permit at once.
+func TestPacketPermitEndsAtLeaseDeadlineBeforeClose(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newThreadRig(t, rigOptions{redis: true, enabled: true})
 		hold := make(chan struct{})
-		r.holdShutdown = hold
+		r.holdClose = hold
 		defer shutdownService(t, r.svc)
 		defer close(hold)
 		r.apply()
 		r.sleep(engineLeaseTTL)
 		r.engineIs("running", stateOn, "")
-		r.mu.Lock()
-		conn := r.served
-		raw := r.engines[0].conn
-		r.mu.Unlock()
-		if _, ok := conn.(interface{ SupportsGSO() bool }); !ok || !conn.(interface{ SupportsGSO() bool }).SupportsGSO() {
-			t.Fatal("the fence hides GSO support")
-		}
-		if df, ok := conn.(interface{ SupportsDF() bool }); !ok || !df.SupportsDF() {
-			t.Fatal("the fence hides DF support")
-		}
-		seg := conn.(interface {
-			WriteSegments([]byte, net.Addr, uint16) (int, error)
-		})
-		if _, err := conn.WriteTo([]byte("ok"), nil); err != nil || raw.writes.Load() != 1 {
-			t.Fatalf("a write inside the lease: writes=%d err=%v, want 1", raw.writes.Load(), err)
+		permit := r.packetPermit()
+		if until := permit(); !time.Now().Before(until) {
+			t.Fatalf("packet permit inside the lease ends at %s", until)
 		}
 		// Every renewal now fails; the last worked at the 90-second tick.
 		r.renewErr.Store(true)
 		r.sleep(engineLeaseSelfStop + time.Second)
-		// Teardown is stuck in Shutdown: only the fence stands between the engine and the wire.
-		if _, err := conn.WriteTo([]byte("late"), nil); err != nil {
-			t.Fatal(err)
+		if closes, drains := r.closes.Load(), r.drains.Load(); closes != 1 || drains != 0 {
+			t.Fatalf("stop forced by the lease: closes=%d drains=%d, want 1 close and no drain", closes, drains)
 		}
-		if _, err := seg.WriteSegments([]byte("late late"), nil, 4); err != nil {
-			t.Fatal(err)
+		// Teardown is stuck in Close: only the permit stands between the engine and the wire.
+		if until := permit(); !until.IsZero() {
+			t.Fatalf("packet permit past the lease runs to %s, want it ended", until)
 		}
-		if raw.writes.Load() != 1 || raw.segments.Load() != 0 {
-			t.Fatalf("packets sent past the lease: writes=%d segments=%d, want none beyond the first write", raw.writes.Load(), raw.segments.Load())
-		}
-		raw.reads <- []byte("late packet")
-		got := make(chan struct{})
-		go func() {
-			buf := make([]byte, 64)
-			_, _, _ = conn.ReadFrom(buf)
-			close(got)
-		}()
-		synctest.Wait()
-		select {
-		case <-got:
-			t.Fatal("a packet received past the lease reached the server")
-		default:
-		}
-		close(raw.reads)
-		synctest.Wait()
+	})
+	t.Run("lease lost before its deadline", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			const rtt = 500 * time.Millisecond
+			r := newThreadRig(t, rigOptions{redis: true, enabled: true, rtt: rtt})
+			hold := make(chan struct{})
+			r.holdClose = hold
+			defer shutdownService(t, r.svc)
+			defer close(hold)
+			start := time.Now()
+			r.apply()
+			r.sleep(engineLeaseTTL + 5*time.Second)
+			r.engineIs("running", stateOn, "")
+			permit := r.packetPermit()
+			deadline := permit()
+			// Another process takes the key before the next renewal.
+			r.renewGone.Store(true)
+			r.takenBy.Store(true)
+			// At the 120-second tick the census has answered and the renewal is in
+			// flight.
+			r.sleep(time.Until(start.Add(4*censusInterval + rtt + rtt/2)))
+			if until := permit(); !until.IsZero() && !until.Equal(deadline) {
+				t.Fatalf("packet permit during the losing renewal ends at %s, want %s or ended", until, deadline)
+			}
+			// The renewal and the refused acquisition answer, and the stop reaches
+			// Close, well inside the deadline.
+			r.sleep(10 * time.Second)
+			if closes, drains := r.closes.Load(), r.drains.Load(); closes != 1 || drains != 0 {
+				t.Fatalf("stop forced by the lost lease: closes=%d drains=%d, want 1 close and no drain", closes, drains)
+			}
+			if !time.Now().Before(deadline) {
+				t.Fatalf("the permit's deadline %s has passed, so it proves nothing about the loss", deadline)
+			}
+			if until := permit(); !until.IsZero() {
+				t.Fatalf("packet permit after the lease was lost runs to %s, want it ended", until)
+			}
+		})
 	})
 }
 
@@ -394,7 +441,7 @@ func TestLateRenewalOpensANewGrant(t *testing.T) {
 		// idle is how long the grant sits before the renewal is sent, and delay is
 		// how long Redis takes to answer it.
 		idle, delay time.Duration
-		// latch sends a packet after the deadline and before the renewal, which
+		// latch checks the fence after the deadline and before the renewal, which
 		// shuts the old engine's fence for good.
 		latch bool
 	}{
@@ -422,21 +469,15 @@ func TestLateRenewalOpensANewGrant(t *testing.T) {
 					t.Fatalf("the first grant did not mature: %+v", got)
 				}
 				oldGrant, _ := m.window()
-				raw := &rigPacketConn{}
-				conn := fenceFor(raw, newGrantFence(m, oldGrant))
+				fence := newGrantFence(m, oldGrant)
 				time.Sleep(tc.idle) //nolint:forbidigo // Fake clock inside the synctest bubble: it ages the grant to its deadline.
-				if tc.latch {
-					if _, err := conn.WriteTo([]byte("after the deadline"), nil); err != nil {
-						t.Fatal(err)
-					}
+				if tc.latch && fence.open() {
+					t.Fatal("the fence is open past the grant's deadline")
 				}
 				slow.Store(true)
 				m.update(t.Context())
-				if _, err := conn.WriteTo([]byte("after the deadline"), nil); err != nil {
-					t.Fatal(err)
-				}
-				if got := raw.writes.Load(); got != 0 {
-					t.Fatalf("the packet path of an expired grant forwarded %d writes after a late renewal, want 0", got)
+				if fence.open() {
+					t.Fatal("the fence of an expired grant opened after a late renewal")
 				}
 				if grant, _ := m.window(); grant == oldGrant {
 					t.Fatalf("the late renewal kept grant %d, want a new grant", grant)

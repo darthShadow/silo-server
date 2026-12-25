@@ -533,7 +533,8 @@ p95 to the 10 s ceiling. Besides WebSockets, the untimed operations are
 `getDirectConnectionNetmap` (a long poll held up to 25 s while nothing has
 changed) and GETs for original media streams, HLS segments, playback subtitles,
 the CJK subtitle font file, theme audio, managed and direct downloads and their
-subtitles, the bandwidth probe, ebook files, backup objects, diagnostic
+subtitles, the bandwidth probe, the direct-connection speed-check download
+(`downloadDirectConnectionSpeedTest`), ebook files, backup objects, diagnostic
 bundles, job artifacts and the node binary. HLS manifests, artwork and other
 images, uploads, the synchronous catalog export (`exportAdminCatalog`, built on
 the server before it is sent), and every HEAD request stay timed: manifests are

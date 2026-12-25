@@ -25,7 +25,9 @@ const EnvDirectUDPPort = "SILO_NET_DIRECT_UDP_PORT"
 // EnvDirectGSO controls UDP segmentation offload for the direct engine.
 const EnvDirectGSO = "SILO_NET_DIRECT_GSO"
 
-// EnvDirectBBRLoss selects the direct transport's BBR loss policy.
+// EnvDirectBBRLoss selects the direct transport's BBR loss policy. The variable
+// is deprecated: its values other than automatic keep their meaning until it is
+// removed, and LogDeprecations warns a process that sets it.
 const EnvDirectBBRLoss = "SILO_NET_DIRECT_BBR_LOSS"
 
 // EnvDirectReceiveWindow selects the client's maximum stream receive window in MiB.
@@ -44,6 +46,7 @@ const (
 	maxDirectReceiveWindowMiB     = 128
 	knobOn                        = "on"
 	knobOff                       = "off"
+	directBBRLossAutomatic        = "automatic"
 	directBBRLossBoth             = "both"
 	directBBRLossNoLower          = "no_lower"
 	directBBRLossThreshold        = "loss_thresh"
@@ -159,7 +162,7 @@ func Parse(getenv func(string) string) (Config, []Adjustment) {
 		return knobOff
 	}
 	cfg.DirectGSO = enum(EnvDirectGSO, knobOn, knobOff) == knobOn
-	cfg.DirectBBRLoss = enum(EnvDirectBBRLoss, directBBRLossBoth, directBBRLossNoLower, directBBRLossThreshold, knobOff)
+	cfg.DirectBBRLoss = enum(EnvDirectBBRLoss, directBBRLossAutomatic, directBBRLossBoth, directBBRLossNoLower, directBBRLossThreshold, knobOff)
 	requested = getenv(EnvDirectReceiveWindow)
 	switch normalized := strings.TrimSpace(requested); normalized {
 	case "":
@@ -191,6 +194,21 @@ func LogAdjustments(ctx context.Context, adjustments []Adjustment) {
 	}
 }
 
+// LogDeprecations warns once, using ctx, when getenv sets a deprecated knob to
+// anything but blank space. Deprecation alone adds no adjustment to the status
+// row.
+func LogDeprecations(ctx context.Context, getenv func(string) string) {
+	requested := getenv(EnvDirectBBRLoss)
+	if strings.TrimSpace(requested) == "" {
+		return
+	}
+	slog.WarnContext(ctx, "tuning knob: deprecated, a later release removes it; unset means automatic",
+		slog.String("component", "tuning"),
+		slog.String("env", EnvDirectBBRLoss),
+		slog.String("requested", requested),
+	)
+}
+
 // Knob describes a startup knob. Min and Max bound numeric values; Allowed
 // lists enum choices and is absent for numeric knobs.
 type Knob struct {
@@ -207,7 +225,7 @@ func Knobs() []Knob {
 		{Env: EnvTCPSendBuffer, Default: strconv.Itoa(DefaultTCPSendBuffer), Min: "1", Max: strconv.Itoa(1<<30 - 1)},
 		{Env: EnvDirectUDPPort, Default: strconv.Itoa(defaultDirectUDPPort), Min: strconv.Itoa(minDirectUDPPort), Max: strconv.Itoa(maxDirectUDPPort)},
 		{Env: EnvDirectGSO, Default: knobOn, Allowed: []string{knobOn, knobOff}},
-		{Env: EnvDirectBBRLoss, Default: directBBRLossBoth, Allowed: []string{directBBRLossBoth, directBBRLossNoLower, directBBRLossThreshold, knobOff}},
+		{Env: EnvDirectBBRLoss, Default: directBBRLossAutomatic, Allowed: []string{directBBRLossAutomatic, directBBRLossBoth, directBBRLossNoLower, directBBRLossThreshold, knobOff}},
 		{Env: EnvDirectReceiveWindow, Default: strconv.Itoa(defaultDirectReceiveWindowMiB), Min: strconv.Itoa(minDirectReceiveWindowMiB), Max: strconv.Itoa(maxDirectReceiveWindowMiB)},
 		{Env: EnvDirectACKDecimation, Default: knobOn, Allowed: []string{knobOn, knobOff}},
 	}

@@ -11,7 +11,6 @@ import (
 	"github.com/darthShadow/shunpike/coordination/protocol"
 	"github.com/darthShadow/shunpike/coordination/server"
 	"github.com/darthShadow/shunpike/engine"
-	"github.com/darthShadow/shunpike/engine/peerhttp3"
 
 	"github.com/Silo-Server/silo-server/internal/lantls"
 	"github.com/Silo-Server/silo-server/internal/tuning"
@@ -58,7 +57,9 @@ func freeUDPPort(t *testing.T) int {
 	return conn.LocalAddr().(*net.UDPAddr).Port
 }
 
-// newShutdownRig starts the engine on a free port.
+// newShutdownRig starts the engine on a free port and returns once the host entry
+// lists the engine's addresses. The write that adds them wakes every held netmap,
+// so a test holds one only after it.
 func newShutdownRig(t *testing.T) *shutdownRig {
 	t.Helper()
 	rig := &shutdownRig{port: freeUDPPort(t), store: newMemoryStore(), drainGate: make(chan struct{})}
@@ -79,12 +80,16 @@ func newShutdownRig(t *testing.T) *shutdownRig {
 		}
 		return e, nil
 	}
-	cfg.newServer = func(e engineHandle, policy peerhttp3.Policy) engineServer {
+	cfg.TLS = identity.HTTP3Config()
+	cfg.newServer = func(e engineHandle) (engineServer, error) {
 		lookup := func(ctx context.Context, k protocol.NodeKey) (server.PeerEntry, bool) {
 			return rig.coord.directory.Lookup(ctx, k)
 		}
-		srv := newHTTP3Server(e.(*engine.Engine), identity.HTTP3Config(), policy, lookup, nil, nil, http.NotFoundHandler())
-		return gatedServer{engineServer: srv, gate: rig.drainGate}
+		srv, err := newHTTP3Server(e.(*engine.Engine), lookup, nil, nil, http.NotFoundHandler())
+		if err != nil {
+			return nil, err
+		}
+		return gatedServer{engineServer: srv, gate: rig.drainGate}, nil
 	}
 	rig.svc = New(t.Context(), cfg)
 	coord, err := NewCoordination(CoordinationConfig{Store: rig.store, AuthSecret: testAuthSecret, Clock: time.Now})
@@ -97,14 +102,21 @@ func newShutdownRig(t *testing.T) *shutdownRig {
 		t.Fatal(err)
 	}
 	deadline := time.After(10 * time.Second)
-	for rig.svc.engineFeature().State != stateOn {
+	for {
+		hosts, err := rig.store.Hosts(t.Context(), time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		feature := rig.svc.engineFeature()
+		if feature.State == stateOn && len(hosts) == 1 && len(hosts[0].Endpoints) > 0 {
+			return rig
+		}
 		select {
 		case <-deadline:
-			t.Fatalf("the engine did not start: %+v", rig.svc.engineFeature())
+			t.Fatalf("the engine did not start and list its addresses in the host entry: %+v, hosts %+v", feature, hosts)
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
-	return rig
 }
 
 // TestShutdownOrder: shutdown wakes held netmaps at its start, while the HTTP/3

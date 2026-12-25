@@ -2,6 +2,7 @@ package directconn
 
 import (
 	"context"
+	"crypto/tls"
 	"log/slog"
 	"runtime"
 	"sync"
@@ -10,7 +11,6 @@ import (
 
 	"github.com/darthShadow/shunpike/engine"
 	"github.com/darthShadow/shunpike/engine/peerhttp3"
-	"github.com/quic-go/quic-go/http3"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/Silo-Server/silo-server/internal/cache"
@@ -31,11 +31,15 @@ type CapabilitySource func(context.Context, *slog.Logger) (engine.CapabilityRepo
 type Config struct {
 	// SecretKey is the bootstrap master key, copied before deriving the API node identity.
 	SecretKey []byte
-	// ServerFactory constructs a fresh HTTP/3 server for each engine start.
-	// Nil leaves the UDP engine without an HTTP listener until one is supplied.
-	ServerFactory func(*engine.Engine, peerhttp3.Policy) *http3.Server
+	// TLS is the certificate that devices pin on the direct port. Nil leaves the
+	// engine without an accept side.
+	TLS *tls.Config
+	// ServerFactory registers a fresh HTTP/3 server on the engine for each
+	// engine start, before any peer is installed. Nil leaves the UDP engine
+	// without an HTTP server.
+	ServerFactory func(*engine.Engine) (*peerhttp3.Server, error)
 	newEngine     func(context.Context, engine.Config) (engineHandle, error)
-	newServer     func(engineHandle, peerhttp3.Policy) engineServer
+	newServer     func(engineHandle) (engineServer, error)
 	Settings      SettingsStore
 	Logger        *slog.Logger
 	Tuning        tuning.Config
@@ -59,6 +63,9 @@ type Config struct {
 	// AwaitHandler holds every engine start until HandlerReady is called, so the
 	// engine binds its UDP port only once the HTTP handler it serves exists.
 	AwaitHandler bool
+	// TransferLogCheckpoints also logs each open Direct play every ten minutes;
+	// see EnvTransferLogCheckpoints.
+	TransferLogCheckpoints bool
 	// recheckInterval is the period of the service's own settings reread. Zero
 	// means settingsRecheck; a negative value turns the reread off, for tests.
 	recheckInterval time.Duration
@@ -90,6 +97,7 @@ type Service struct {
 	replicaEventsDone chan struct{}
 	lifecycle         *engineState
 	redisUnavailable  bool // Redis is configured but has no usable client or presence identity
+	transfers         *transferLog
 
 	// readFailures counts failed reads and failed gate waits. A read clears
 	// readPending only if the count did not change while it ran.
@@ -121,7 +129,8 @@ func New(ctx context.Context, cfg Config) *Service {
 	cfg.SecretKey = append([]byte(nil), cfg.SecretKey...)
 	cfg.Adjustments = append([]tuning.Adjustment(nil), cfg.Adjustments...)
 	ctx, cancel := context.WithCancel(ctx)
-	s := &Service{ctx: ctx, cancel: cancel, cfg: cfg, settingsGate: make(chan struct{}, 1), logged: make(map[string]logKey)}
+	s := &Service{ctx: ctx, cancel: cancel, cfg: cfg, settingsGate: make(chan struct{}, 1), logged: make(map[string]logKey),
+		transfers: newTransferLog(cfg.Logger, cfg.Tuning.DirectBBRLoss, cfg.TransferLogCheckpoints)}
 	switch {
 	case cfg.RedisUnavailable || (cfg.RedisClient != nil && cfg.ReplicaPresence.ID() == ""):
 		// Without a client or an identity there is no census or lease to read, and a
@@ -142,6 +151,8 @@ func New(ctx context.Context, cfg Config) *Service {
 		// draining HTTP/3.
 		go s.replicaEvents()
 	}
+	// Shutdown joins it with the check workers after canceling ctx.
+	s.checkWorkers.Go(func() { s.transfers.run(ctx) })
 	interval := cfg.recheckInterval
 	if interval == 0 {
 		interval = settingsRecheck

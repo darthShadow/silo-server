@@ -1,23 +1,21 @@
 package directconn
 
 import (
-	"errors"
-	"net"
 	"sync/atomic"
 	"time"
 )
 
 // grantFence is the lease window of one engine: the grant it starts under and
 // that grant's local deadline. It closes once the grant ends or the deadline
-// passes, and never opens again. The HTTP/3 packet path, the engine's discovery
-// (engine.Config.PacketPermitDeadline) and the coordination writes share one fence, so they
-// close together. The check cannot cover a process paused between the check and
+// passes, and never opens again. The engine's packet permit
+// (engine.Config.PacketPermitDeadline), which covers discovery and HTTP/3, and
+// the coordination writes share one fence, so they close together. The check
+// cannot cover a process paused between the check and
 // the act it guards; the lease's TTL margin bounds that case.
 type grantFence struct {
-	// window returns the monitor's current grant and its local deadline.
-	window func() (grant uint64, until time.Time)
-	grant  uint64
-	closed atomic.Bool
+	monitor *replicaMonitor
+	grant   uint64
+	closed  atomic.Bool
 }
 
 // newGrantFence returns the fence of grant on m. A nil monitor, as without
@@ -26,16 +24,27 @@ func newGrantFence(m *replicaMonitor, grant uint64) *grantFence {
 	if m == nil {
 		return nil
 	}
-	return &grantFence{window: m.window, grant: grant}
+	return &grantFence{monitor: m, grant: grant}
 }
 
 // until returns the grant's local deadline while the fence is open, and the
-// zero time once it has closed.
+// zero time once it has closed. An open grant costs one atomic read of the
+// monitor's published window and the clock, with no lock: the engine calls this
+// for every data packet. A window that reads as ended is confirmed under the
+// monitor's lock before the fence latches: a renewal that the monitor has
+// accepted and not yet published would otherwise close the fence of a grant that
+// stays held, and the engine would drop every packet. The lock waits for that
+// publication, so the confirmed window is the monitor's current one, and a latch
+// is final only for a window that has really ended.
 func (f *grantFence) until() time.Time {
 	if f.closed.Load() {
 		return time.Time{}
 	}
-	grant, until := f.window()
+	grant, until := f.monitor.window()
+	if grant == f.grant && time.Now().Before(until) {
+		return until
+	}
+	grant, until = f.monitor.settledWindow()
 	if grant != f.grant || !time.Now().Before(until) {
 		f.closed.Store(true)
 		return time.Time{}
@@ -46,67 +55,4 @@ func (f *grantFence) until() time.Time {
 // open reports whether the fence still admits packets and writes.
 func (f *grantFence) open() bool {
 	return f == nil || !f.until().IsZero()
-}
-
-// fencedPacketConn is the packet connection handed to HTTP/3. Once its fence
-// closes it drops every packet in both directions, before teardown starts. A
-// packet is dropped as a lost packet would be, so the transport sees loss and
-// not an error that would end its server.
-//
-// It keeps the optional methods the pinned quic-go reads from the engine's
-// connection: DF support, and GSO with segmented writes.
-type fencedPacketConn struct {
-	net.PacketConn
-	fence *grantFence
-}
-
-// fenceFor wraps conn with fence. A nil conn or fence leaves conn as it is.
-func fenceFor(conn net.PacketConn, fence *grantFence) net.PacketConn {
-	if conn == nil || fence == nil {
-		return conn
-	}
-	return &fencedPacketConn{PacketConn: conn, fence: fence}
-}
-
-func (c *fencedPacketConn) open() bool { return c.fence.open() }
-
-// ReadFrom checks after the read returns, so a packet that arrived while the
-// caller waited is judged by the time it is handed on.
-func (c *fencedPacketConn) ReadFrom(b []byte) (int, net.Addr, error) {
-	for {
-		n, addr, err := c.PacketConn.ReadFrom(b)
-		if err != nil || c.open() {
-			return n, addr, err
-		}
-	}
-}
-
-func (c *fencedPacketConn) WriteTo(b []byte, addr net.Addr) (int, error) {
-	if !c.open() {
-		return len(b), nil
-	}
-	return c.PacketConn.WriteTo(b, addr)
-}
-
-func (c *fencedPacketConn) SupportsGSO() bool {
-	segmented, ok := c.PacketConn.(interface{ SupportsGSO() bool })
-	return ok && segmented.SupportsGSO()
-}
-
-func (c *fencedPacketConn) WriteSegments(b []byte, addr net.Addr, size uint16) (int, error) {
-	if !c.open() {
-		return len(b), nil
-	}
-	segmented, ok := c.PacketConn.(interface {
-		WriteSegments([]byte, net.Addr, uint16) (int, error)
-	})
-	if !ok {
-		return 0, errors.ErrUnsupported
-	}
-	return segmented.WriteSegments(b, addr, size)
-}
-
-func (c *fencedPacketConn) SupportsDF() bool {
-	df, ok := c.PacketConn.(interface{ SupportsDF() bool })
-	return ok && df.SupportsDF()
 }

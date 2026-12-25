@@ -144,7 +144,7 @@ MIT-licensed and Tailscale is BSD-3-Clause-licensed. Their patch inventories
 are in each fork's `PATCHES.md`. The resolved versions and sources are
 recorded in `go.mod`.
 
-The third-party notice of Shunpike `v0.1.1` follows verbatim. It includes the
+The third-party notice of Shunpike follows verbatim. It includes the
 quic-go and Tailscale license texts and their dependency notices.
 
 ```text

@@ -1,9 +1,10 @@
 {
-  "revision": "69726af6a1415369afac861a5aaa11cd05b48ffac93c9f5ab43244229117ec13",
+  "revision": "6323150f4309bea2d4199e2dc0db8fcb8577d691a482adf5f25f87913a2defcf",
   "state": "available",
   "allowed": true,
   "protocol_revision": "1",
   "coordination_url": "/api/v2/direct-connections",
+  "speed_test_url": "/api/v2/direct-connections/speed-test",
   "tls_pin": "dGVzdC1waW4tbm90LWEtcmVhbC1waW4=",
   "stun_servers": [
     "stun.example.test:3478"
