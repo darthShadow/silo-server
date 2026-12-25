@@ -13,18 +13,17 @@ import (
 
 // A device's engine counts its path to the API host as direct once its own
 // ping gets a direct pong back. The API host counts the same path as direct only
-// once its own ping does, and its engine pings each peer every 500 ms, so the
-// host's view can trail the device's by up to one probe period plus the round
-// trip. A device that asks for the direct transport in that window would be
-// planned as regular, or get 421 on its first media request, although the path
-// works. These waits close the window.
+// once its own ping does. Magicsock probes each leased peer on its own jittered
+// timer (no peer waits for another), backing off from 500 ms up to 5 s while a
+// peer is idle with no direct path, so the host's view can trail the device's.
+// A device that asks for the direct transport in that window would be planned
+// as regular, or get 421 on its first media request, although the path works.
+// These waits close the window.
 const (
-	// pathSettleBudget bounds a wait: one probe period of the engine (500 ms)
-	// plus headroom for the round trip and the store write that publishes the
-	// host's confirmation. The engine probes 32 peers at a time with a 500 ms
-	// timeout, so on a host with more peers that do not answer a round takes
-	// longer, and a wait can run out before the host's ping reaches the device;
-	// the request is then answered as it was before these waits.
+	// pathSettleBudget bounds a wait: enough for a prompt probe round trip and
+	// the store write that publishes the host's confirmation. When the peer's
+	// probe timer has backed off or the reply and publication take longer, the
+	// wait runs out and the request uses the evidence the host has.
 	pathSettleBudget = 750 * time.Millisecond
 	// pathSettleRecheck is how often a wait reads the engine again between the
 	// wakes a published confirmation gives it.

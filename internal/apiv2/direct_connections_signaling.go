@@ -106,17 +106,18 @@ func registerDirectConnectionsSignaling(reg *Registry) {
 	Register(reg, Operation{Operation: netmap, Class: ClassPublic, ServiceBacked: true, RateLimitBucket: directSignalingBucket, Untimed: true}, reg.getDirectConnectionNetmap)
 
 	registerDirectConnectionSignal(reg)
+	registerDirectConnectionSpeedCheck(reg)
 }
 
 // registerDirectConnectionSignal registers the signaling stream as a raw
 // WebSocket handshake. The stream is not rate limited per request: the region's
 // envelope bounds its traffic.
 func registerDirectConnectionSignal(reg *Registry) {
-	responses := socketResponses([]string{"400", "401", "409", "500", "503"}, "Handshake refused.", "Signaling stream established.", adminLogsHandshakeHeaderDoc)
+	responses := socketResponses([]string{"400", "401", "408", "409", "500", "503"}, "Handshake refused.", "Signaling stream established.", adminLogsHandshakeHeaderDoc)
 	responses["101"].Headers[eventsProtocolHeader].Description = "The selected subprotocol, always " + directSignalProtocol + "."
 	// The gate's refusals are Problem Details; the 400 comes from the subprotocol
 	// check and the WebSocket library and stays plain text.
-	for _, status := range []string{"401", "409", "500", "503"} {
+	for _, status := range []string{"401", "408", "409", "500", "503"} {
 		responses[status].Content = map[string]*huma.MediaType{problemContentType: {Schema: reg.api.OpenAPI().Components.Schemas.Schema(reflect.TypeFor[Problem](), true, "")}}
 	}
 	raw := Operation{Operation: huma.Operation{Method: http.MethodGet, Path: Prefix + "/direct-connections/signal", OperationID: "connectDirectConnectionSignal", Tags: []string{"direct-connections"},
@@ -129,25 +130,38 @@ func registerDirectConnectionSignal(reg *Registry) {
 		socketHandler(http.HandlerFunc(reg.connectDirectConnectionSignal), "direct signaling unavailable"))
 }
 
-// directSignalingGate runs before any work: the ticket must verify and name a
-// live entry. It then refuses when direct connections are off, when this
-// replica does not run the engine, and, while the engine runs but the API host
-// is unavailable, for a device that holds no live registration.
-func (reg *Registry) directSignalingGate(ctx context.Context, ticket string) (server.Principal, *Problem) {
+// directTicketGate runs before any work: the ticket must verify and name a
+// live entry. It then refuses when direct connections are off.
+func (reg *Registry) directTicketGate(ctx context.Context, ticket string) (server.Principal, server.Device, directconn.Capability, *Problem) {
+	refused := func(p *Problem) (server.Principal, server.Device, directconn.Capability, *Problem) {
+		return server.Principal{}, server.Device{}, directconn.Capability{}, p
+	}
 	svc := reg.deps.DirectCoordination
 	if svc == nil {
-		return server.Principal{}, unavailable("direct connections")
+		return refused(unavailable("direct connections"))
 	}
 	principal, device, err := svc.Authorize(ctx, ticket)
 	if err != nil {
-		return server.Principal{}, directSignalingProblem(err)
+		return refused(directSignalingProblem(ctx, err))
 	}
 	value, err := svc.Capability(ctx)
 	if err != nil {
-		return server.Principal{}, directCoordinationProblem(err)
+		return refused(directCoordinationProblem(err))
 	}
 	if !value.Enabled {
-		return server.Principal{}, CapabilityProblem(StateDisabled, "direct connections")
+		return refused(CapabilityProblem(StateDisabled, "direct connections"))
+	}
+	return principal, device, value, nil
+}
+
+// directSignalingGate runs before any signaling work. After directTicketGate,
+// it refuses when this replica does not run the engine, and, while the engine
+// runs but the API host is unavailable, for a device that holds no live
+// registration.
+func (reg *Registry) directSignalingGate(ctx context.Context, ticket string) (server.Principal, *Problem) {
+	principal, device, value, p := reg.directTicketGate(ctx, ticket)
+	if p != nil {
+		return server.Principal{}, p
 	}
 	if !value.Host.Available {
 		// A replica whose engine runs while the replica gate refuses new
@@ -156,7 +170,7 @@ func (reg *Registry) directSignalingGate(ctx context.Context, ticket string) (se
 		switch {
 		case !value.Host.EngineRunning:
 			return server.Principal{}, NewProblem(TypeDependencyUnavailable, "This server replica does not run the direct connection engine; try again shortly.").WithRetryAfter(directRetryAfterSeconds)
-		case !svc.Established(device):
+		case !reg.deps.DirectCoordination.Established(device):
 			return server.Principal{}, NewProblem(TypeDependencyUnavailable, "This server replica is not accepting new direct connections; try again shortly.").WithRetryAfter(directRetryAfterSeconds)
 		}
 	}
@@ -213,7 +227,7 @@ func (reg *Registry) registerDirectConnectionPeer(ctx context.Context, in *Direc
 		return nil, p
 	}
 	if err := reg.deps.DirectCoordination.Register(ctx, principal, in.request.Body); err != nil {
-		return nil, directSignalingProblem(err)
+		return nil, directSignalingProblem(ctx, err)
 	}
 	return nil, nil
 }
@@ -225,15 +239,18 @@ func (reg *Registry) getDirectConnectionNetmap(ctx context.Context, in *DirectCo
 	}
 	m, err := reg.deps.DirectCoordination.Netmap(ctx, principal, in.Version)
 	if err != nil {
-		return nil, directSignalingProblem(err)
+		return nil, directSignalingProblem(ctx, err)
 	}
 	return &DirectConnectionNetmapOutput{CacheControl: "no-store", Body: directNetmapBody(m)}, nil
 }
 
-// directSignalingProblem maps a ticket, body or store failure of registration
-// and netmap to its problem. Every ticket and entry refusal is the same 401, so a
-// caller cannot tell which check failed.
-func directSignalingProblem(err error) *Problem {
+// directSignalingProblem maps a ticket, body or store failure of the ticket
+// gate, registration and netmap to its problem. Every ticket and entry refusal is
+// the same 401, so a caller cannot tell which check failed. ctx is the request's.
+func directSignalingProblem(ctx context.Context, err error) *Problem {
+	ended := func() *Problem {
+		return NewProblem(TypeRequestTimeout, "The request ended before the answer was ready.")
+	}
 	switch {
 	case errors.Is(err, directconn.ErrInvalidTicket), errors.Is(err, server.ErrUnauthorized):
 		return NewProblem(TypeInvalidToken, "The signaling ticket is missing, expired or no longer valid; enroll again.")
@@ -242,12 +259,16 @@ func directSignalingProblem(err error) *Problem {
 	case errors.Is(err, protocol.ErrInvalid):
 		return NewProblem(TypeValidationFailed, "The registration did not pass validation.")
 	case errors.Is(err, server.ErrUnavailable):
-		// A store timeout wraps its deadline error, so this precedes the timeouts below.
+		// The store wraps both its own timeout and the end of the request, and
+		// either can carry a deadline error, so this precedes the timeouts below.
+		if ctx.Err() != nil {
+			return ended()
+		}
 		return directCoordinationProblem(err)
 	case errors.Is(err, os.ErrDeadlineExceeded):
 		return NewProblem(TypeRequestTimeout, "The request body was not received in time.")
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-		return NewProblem(TypeRequestTimeout, "The request ended before the netmap was ready.")
+		return ended()
 	}
 	return directCoordinationProblem(err)
 }

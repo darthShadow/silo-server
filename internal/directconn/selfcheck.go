@@ -2,6 +2,7 @@ package directconn
 
 import (
 	"context"
+	"crypto/tls"
 	"log/slog"
 	"runtime"
 	"sync"
@@ -10,7 +11,6 @@ import (
 
 	"github.com/darthShadow/shunpike/engine"
 	"github.com/darthShadow/shunpike/engine/peerhttp3"
-	"github.com/quic-go/quic-go/http3"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/Silo-Server/silo-server/internal/cache"
@@ -31,11 +31,15 @@ type CapabilitySource func(context.Context, *slog.Logger) (engine.CapabilityRepo
 type Config struct {
 	// SecretKey is the bootstrap master key, copied before deriving the API node identity.
 	SecretKey []byte
-	// ServerFactory constructs a fresh HTTP/3 server for each engine start.
-	// Nil leaves the UDP engine without an HTTP listener until one is supplied.
-	ServerFactory func(*engine.Engine, peerhttp3.Policy) *http3.Server
+	// TLS is the certificate that devices pin on the direct port. Nil leaves the
+	// engine without an accept side.
+	TLS *tls.Config
+	// ServerFactory registers a fresh HTTP/3 server on the engine for each
+	// engine start, before any peer is installed. Nil leaves the UDP engine
+	// without an HTTP server.
+	ServerFactory func(*engine.Engine) (*peerhttp3.Server, error)
 	newEngine     func(context.Context, engine.Config) (engineHandle, error)
-	newServer     func(engineHandle, peerhttp3.Policy) engineServer
+	newServer     func(engineHandle) (engineServer, error)
 	Settings      SettingsStore
 	Logger        *slog.Logger
 	Tuning        tuning.Config

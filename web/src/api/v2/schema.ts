@@ -11049,7 +11049,7 @@ export interface paths {
     put?: never;
     /**
      * Enroll the calling device's engine, or renew its enrollment, and return the ticket for the coordination operations. Needs a login session; an API key or a View as user session is refused.
-     * @description Enrolling the same device again with the same node key renews the lease. A new node key replaces the entry and ends the old ticket. 409 direct_device_limit means the account holds the most devices it may; show the limit. 409 direct_node_key_conflict means another device holds the node key; make a new key and enroll again. 409 capability_disabled means an administrator turned direct connections off.
+     * @description Enrolling the same device again with the same node key renews the lease. A new node key replaces the entry and ends the old ticket. 409 direct_device_limit means the account holds the most devices it may; show the limit. 409 direct_node_key_conflict means the node key is already in use; make a new key and enroll again. 409 capability_disabled means an administrator turned direct connections off.
      */
     post: operations["enrollDirectConnectionDevice"];
     /** Withdraw the calling device's enrollment. Withdrawing a device that is not enrolled succeeds. */
@@ -11102,6 +11102,40 @@ export interface paths {
     };
     /** Open the calling engine's signaling stream. Authenticated by the enrollment ticket; the stream carries DERP frames as binary messages. */
     get: operations["connectDirectConnectionSignal"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v2/direct-connections/speed-test/down": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Download paced bytes to judge whether the regular path carries a bit rate. Authenticated by the enrollment ticket. The bytes sent count against the account's bandwidth probe budget, and each check holds 200,000,000 bytes of it while it runs. */
+    get: operations["downloadDirectConnectionSpeedTest"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v2/direct-connections/speed-test/ping": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Time a round trip over the regular path, for the speed check. Authenticated by the enrollment ticket. */
+    get: operations["pingDirectConnectionSpeedTest"];
     put?: never;
     post?: never;
     delete?: never;
@@ -35154,6 +35188,12 @@ export interface components {
       receive_window_mib?: number;
       /** @description Opaque revision of this document */
       revision: string;
+      /**
+       * Format: uri-reference
+       * @description Base URL of the speed check of the regular path, whose ping and down operations take the enrollment ticket. A value that starts with / is appended to the saved base URL. Absent when the capability is disabled
+       * @example /api/v2/direct-connections/speed-test
+       */
+      speed_test_url?: string;
       /**
        * @description Support and configuration state, not health
        * @enum {string}
@@ -144823,6 +144863,15 @@ export interface operations {
         };
       };
       /** @description Handshake refused. */
+      408: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Handshake refused. */
       409: {
         headers: {
           [name: string]: unknown;
@@ -144847,6 +144896,245 @@ export interface operations {
         };
         content: {
           "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  downloadDirectConnectionSpeedTest: {
+    parameters: {
+      query: {
+        /** @description Only a check is served, and the parameter appears once. */
+        mode: "check";
+        /** @description The bit rate the path must carry, in bits per second. */
+        need: number;
+      };
+      header: {
+        /** @description Marks the request as a speed test. */
+        "Shunpike-Test": "1";
+        /** @description The enrollment ticket; a missing or invalid one is 401. Never log it. */
+        "Silo-Signaling-Ticket": string;
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Paced random bytes. The client ends the request once it has judged the path. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/octet-stream": string;
+        };
+      };
+      /** @description Refused. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "text/plain": string;
+        };
+      };
+      /** @description Refused. */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Refused. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "text/plain": string;
+        };
+      };
+      /** @description Refused. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "text/plain": string;
+        };
+      };
+      /** @description Refused. */
+      408: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Refused. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Refused. */
+      429: {
+        headers: {
+          /** @description Seconds to wait. */
+          "Retry-After"?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          "text/plain": string;
+        };
+      };
+      /** @description Refused. */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+          "text/plain": string;
+        };
+      };
+      /** @description Refused. */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Refused. */
+      505: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "text/plain": string;
+        };
+      };
+    };
+  };
+  pingDirectConnectionSpeedTest: {
+    parameters: {
+      query?: never;
+      header: {
+        /** @description Marks the request as a speed test. */
+        "Shunpike-Test": "1";
+        /** @description The enrollment ticket; a missing or invalid one is 401. Never log it. */
+        "Silo-Signaling-Ticket": string;
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Answered. */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Refused. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "text/plain": string;
+        };
+      };
+      /** @description Refused. */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Refused. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "text/plain": string;
+        };
+      };
+      /** @description Refused. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "text/plain": string;
+        };
+      };
+      /** @description Refused. */
+      408: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Refused. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Refused. */
+      429: {
+        headers: {
+          /** @description Seconds to wait. */
+          "Retry-After"?: number;
+          [name: string]: unknown;
+        };
+        content: {
+          "text/plain": string;
+        };
+      };
+      /** @description Refused. */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+          "text/plain": string;
+        };
+      };
+      /** @description Refused. */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Refused. */
+      505: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "text/plain": string;
         };
       };
     };

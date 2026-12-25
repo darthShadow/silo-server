@@ -35,7 +35,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
-	"github.com/quic-go/quic-go/http3"
 	"github.com/redis/go-redis/v9"
 
 	pluginv1 "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginproto/silo/plugin/v1"
@@ -3285,8 +3284,9 @@ func main() {
 			// The router depends on directConn: no engine starts before
 			// HandlerReady, after rootHandler exists.
 			AwaitHandler: true,
-			ServerFactory: func(e *engine.Engine, policy peerhttp3.Policy) *http3.Server {
-				return directConn.NewHTTP3Server(e, lanTLS.HTTP3Config(), policy, rootHandler)
+			TLS:          lanTLS.HTTP3Config(),
+			ServerFactory: func(e *engine.Engine) (*peerhttp3.Server, error) {
+				return directConn.NewHTTP3Server(e, rootHandler)
 			},
 		})
 		deps.DirectConnections = directConn

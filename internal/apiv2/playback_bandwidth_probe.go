@@ -70,7 +70,7 @@ func registerPlaybackBandwidthProbe(reg *Registry) {
 	op.Responses = responses
 	raw := RawOperation{Operation: Operation{Operation: op, Class: ClassAuthenticated, Untimed: true}, Protocol: "bandwidth-probe",
 		Reason: "A throughput measurement needs an unbuffered, uncompressible byte stream the client can time and abandon mid-transfer."}
-	limiter := bandwidthprobe.NewLimiter()
+	limiter := reg.bandwidthLimiter()
 	var handler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		size := bandwidthProbeDefaultSize
 		if value := r.URL.Query().Get(bandwidthProbeSizeParam); value != "" {

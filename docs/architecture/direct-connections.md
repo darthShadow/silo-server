@@ -133,15 +133,23 @@ the 90-second hold. A grant lost to another process makes the engine stop with
 `replica_lease_held` or `replica_lease_pending`, and the same process's next grant
 after the loss is cold.
 
-A running engine's packet connection is fenced by its grant. Once the grant ends
-or its local deadline (last renewal plus 60 seconds) passes, the connection handed
-to HTTP/3 drops every packet in both directions, including segmented writes, before
-the engine is drained. The drain of a stop the lease forces closes connections at
-once, with no grace period. No local check closes the gap of a process paused
-between a check and a send, or of two writable Redis authorities; the 30 seconds
-between the 60-second self-stop and the 90-second TTL bound the first case. The
-fence covers the HTTP/3 path Silo owns. The engine's own discovery and transport
-paths in shunpike are outside it.
+A running engine's packet permission is fenced by its grant through
+`engine.Config.PacketPermitDeadline` (`internal/directconn/fence.go`). While the
+grant is open, the check reads a published snapshot of the lease window without
+a lock (`internal/directconn/replica.go`); when that snapshot reads as ended, it
+confirms under the monitor lock before latching closed. On explicit lease loss a
+closed window is published, and expiry needs no write because the snapshot's own
+deadline (last renewal plus 60 seconds) passes. Once the deadline passes, the
+engine admits no new data datagrams, drops outbound writes at the bind boundary
+(including segmented writes), accepts no new connection, records no confirmation
+and removes every peer so discovery stops. The check is not a barrier: a write
+already admitted may still finish, and after an early end discovery pings may
+last up to 500 ms until the expiry loop removes peers. No local check closes the
+gap of a process paused between a check and a send, or of two writable Redis
+authorities; the 30 seconds between the 60-second self-stop and the 90-second
+TTL bound the first case. A stop the lease forces skips the HTTP/3 drain and
+calls `Engine.Close` at once so connections close with no grace period, and the
+lease is released only after the engine closes.
 
 Redis is required for the engine in `server.mode = api`: separate API processes
 share the lease only through Redis. A single integrated process without Redis runs
@@ -207,42 +215,26 @@ No engine starts before the HTTP handler it serves exists: the API host calls
 values and starts nothing, and `HandlerReady` runs the start only if settings and
 the gate still allow it. This keeps the lease deadline in force during a slow
 startup, because the lifecycle never waits for the handler.
-Each start loads the peer cache's devices into the engine and the path tracker,
-removes the previous holder's API host entry and confirmations from the
-coordination store (see [Store Authority](#store-authority)), writes the engine's
-own API host entry, and only then constructs a fresh HTTP/3 server. Until the
-removal succeeds, the engine writes no host entry or confirmation and the
-signaling dial waits; the next event or 30-second tick retries it. A peer list
-the running engine rejects is not stored, so a restart never replays it. Each
-stop shuts down that server before calling `Engine.Close` without a timeout
-wrapper. One goroutine reads `Engine.RegistrationChanged`, writes the host entry and the
-confirmations (see [Store Authority](#store-authority)), and ends before that
-engine closes. If the engine reports a different local port after a rebind, Silo
-stops it and tries once on the configured port. A failed start waits for a settings or gate
-change before another attempt: the first successful settings read, changed values,
-a settings-change event, or a changed replica gate retries it. The minute reread of
-unchanged values does not, and neither does the follow-up read the service schedules
-itself after a check; only a change in the values they read does.
-
-If HTTP/3 `Serve` returns while its engine is current, nobody asked it to stop, so
-Silo withdraws the engine. One step, before any blocking one, detaches the engine,
-turns the `engine` row `off` with `engine_start_failed`, and records the settings
-reads and lease successes counted so far. Then the row is published and the event
-goroutine is joined, so no further host write follows. The API host entry and its
-confirmations are removed under the engine's lease fence and a 5-second bound, so
-devices are not offered a host whose HTTP/3 server no longer serves. Then the
-engine is drained and closed. A failed or refused removal is logged, and the entry
-lapses or the next engine's start removes it. The engine restarts once,
-on the first lifecycle pass after both a successful settings read and a successful
-lease renewal or acquisition that completed after that step, if settings still enable
-it and the gate permits it. The exit starts a background settings reread. The replica
-monitor counts successful lease operations and wakes the lifecycle after every census,
-also before the first status snapshot. The next qualifying lease operation, normally
-the next census, lets the restart run; a failed read or renewal keeps it pending until
-a later one succeeds. Without Redis there is no lease and the read alone is enough.
-Settings that disable the engine, or a lost lease, cancel the pending restart. A
-second unexpected exit before any settings or gate change leaves the engine off with
-`engine_start_failed` until one occurs.
+Each start constructs the engine with `engine.Config.Serve` (TLS and accept
+policy) and `PacketPermitDeadline`, registers a fresh `peerhttp3.Server` on it
+before installing any peer so no device connects before HTTP/3 can answer, loads
+the peer cache's devices (skipping the engine's own key) into the engine and the
+path tracker, removes the previous holder's API host entry and confirmations
+from the coordination store (see [Store Authority](#store-authority)), and
+writes the engine's own API host entry. Until the removal succeeds, the engine
+writes no host entry or confirmation and the signaling dial waits; the next
+event or 30-second tick retries it. A peer list the running engine rejects is
+not stored, so a restart never replays it. Each normal stop drains the HTTP/3
+server before calling `Engine.Close` without a timeout wrapper; a stop the lease
+forces skips the drain and closes the engine at once. One goroutine reads
+`Engine.RegistrationChanged`, writes the host entry and the confirmations (see
+[Store Authority](#store-authority)), and ends before that engine closes. If the
+engine reports a different local port after a rebind, Silo stops it and tries
+once on the configured port. A failed start waits for a settings or gate change
+before another attempt: the first successful settings read, changed values, a
+settings-change event, or a changed replica gate retries it. The minute reread
+of unchanged values does not, and neither does the follow-up read the service
+schedules itself after a check; only a change in the values they read does.
 
 A disable withdraws the API host entry. The lifecycle remembers that this process may
 have written a host entry: it sets the mark before each host write, because a Redis
@@ -254,13 +246,17 @@ netmaps, so devices stop being offered a host whose engine is off and learn it w
 waiting out their hold. A removal the store refuses is logged and blocks neither the
 release nor the tombstone; the entry then lapses with its presence.
 
-`Engine.Close` drains the engine's receive path until the socket reports an
-error, with no deadline, even when the QUIC listener has stopped reading. Silo
-therefore calls it without a timeout wrapper and only after the HTTP/3 server has
-drained.
+`Engine.Close` closes admitted connections, waits for protocol handlers to
+return, and closes the QUIC endpoint, packet adapter and sockets with no
+deadline. Silo therefore calls it without a timeout wrapper and after the HTTP/3
+server has drained (except on a lease-forced stop, which skips the drain).
 
-The server uses `peerhttp3.DefaultServerPolicy()` with the configured BBR loss policy.
-Its receive windows keep the quic-go defaults and ACK decimation stays off.
+The server passes an `engine.Policy` in `engine.Config.Serve` with the
+configured BBR loss policy (`SILO_NET_DIRECT_BBR_LOSS`), scaled stream gap
+limits, a 3-second keepalive and a 10-second idle timeout
+(`acceptPolicy` in `internal/directconn/engine.go`). Its receive windows keep
+the quic-go defaults, ACK decimation stays off, and connections per peer keep
+shunpike's default limit of 16.
 The receive-window and ACK-decimation knobs do not change the server policy.
 The engine config sets no `RelayedDataAllowed`, so relayed sends and receives
 are denied for every device: UDP between the device and the API host is the only
@@ -323,8 +319,10 @@ shows it only while that record's grant fence is open.
 ### Outside Reachability
 
 The `reachability` row of the admin status is passive; it sends no probe and names no
-server address. The engine pings each leased device every 500 milliseconds, and a
-direct pong becomes a live confirmation with its last pong time. The events worker of
+server address. Magicsock probes each leased device on its own per-peer timer,
+and a validated direct path becomes a live confirmation (`Engine.LiveConfirmations`)
+recording the time of the last direct pong (acknowledged QUIC data keeps the path
+live without moving that time unless it renews a path with no record). The events worker of
 each engine classifies the live confirmations on every wake
 (`internal/directconn/reachability.go`). A confirmation counts as outside when its
 device address, after unmapping an IPv4-mapped address, is global unicast and none of
@@ -337,8 +335,8 @@ that measured one family still counts the other family's devices.
 
 One record per engine instance holds the latest last-pong time of any counted
 confirmation, never decreasing, and the STUN endpoints of the last wake. It holds no
-device address. A new engine starts a new record, so a restart, a lease loss, a port
-drift or a serve exit starts at "not measured". The status read overlays the record on
+device address. A new engine starts a new record, so a restart, a lease loss or
+a port drift starts at "not measured". The status read overlays the record on
 the row, at read time, only while its engine's grant fence is open:
 
 | Condition | State and reason | `detail` | `observed_at` |
@@ -358,17 +356,21 @@ while the replica that does may answer `on`; the response does not identify the 
 
 ## HTTP/3 Request Path
 
-`internal/directconn/http3.go` builds a peerhttp3 HTTP/3 server on the engine's
-`PacketConn`. It uses a clone of the LAN TLS configuration with ALPN `h3`,
-preserving its certificate and SPKI pin. This server does not enable WebTransport.
+The engine accepts QUIC connections through `engine.Config.Serve` using a clone
+of the LAN TLS configuration (`lanTLS.HTTP3Config()`), preserving its
+certificate and SPKI pin, and admits only peers installed by `SetPeers` up to
+shunpike's default of 16 connections per peer. `internal/directconn/http3.go`
+registers a `peerhttp3.Server` on the engine for `peerhttp3.H3()` (ALPN `h3`).
+This server does not enable WebTransport.
 
 Before the root handler resolves client IPs or checks ingress tokens, the wrapper
 in `internal/directconn/wrapper.go` performs these steps:
 
 1. Delete `Forwarded`, every `X-Forwarded-*`, `X-Real-IP`, and both network access
    ingress headers.
-2. Read the admitted peer from `peerhttp3.PeerFromContext` and its observed UDP endpoint
-   from `Engine.Path(peer).Endpoint`. A missing peer or endpoint returns
+2. Read the admitted connection from `peerhttp3.ConnFromContext`, take its peer
+   key with `conn.Peer()`, and read its observed UDP endpoint from
+   `Engine.Path(peer).Endpoint`. A missing peer or endpoint returns
    `421 Misdirected Request` without calling the router.
 3. Look the peer up in the peer cache. A peer that the cache does not hold, or
    whose account is not numeric, also returns `421`.
@@ -401,7 +403,9 @@ Audiobookshelf-compatible listeners never terminate a direct connection.
 An enrollment is a lease of 10 minutes on one entry per device, written to the
 coordination store by `Coordination.Enroll`. An account holds at most 32
 unexpired entries. The store refuses the next one and evicts none. A node key is
-unique across accounts, so a second device cannot take a key that is held.
+unique across accounts and live hosts: an enrollment, renewal or key change that
+names a key held by another device or by a live host fails with
+`server.ErrNodeKeyConflict` (`409 direct_node_key_conflict`).
 
 Only a login session that is not a View as user session enrolls or renews. The
 enrollment operation refuses an API key and a View as user session with `403 permission_denied`, and
@@ -438,7 +442,8 @@ so no login-session revocation selects an entry by it alone.
 Every refusal returns one error, so a caller cannot tell which check failed, and
 the API answers it as `401 invalid_token`. A store outage is not a refusal: it
 answers `503 dependency_unavailable`. A ticket confers no authority beyond the
-coordination operations. The engine never holds an access token or cookie.
+coordination operations and the regular-path speed check, which spends the
+account's speed-test budget. The engine never holds an access token or cookie.
 
 ## Store Authority
 
@@ -457,10 +462,20 @@ off. After any path wait, the server reads the current enrollment again. The
 planner uses that snapshot throughout route selection.
 
 The engine writes the API host entry on each engine event and every 30 seconds.
-It writes a confirmation of a device when the engine confirms a direct pong, and
-renews each live confirmation every 30 seconds. An unchanged confirmation renews
-its lifetime without waking the device's held netmap. An event, not a renewal,
-clears a dropped confirmation. Both entries live 90 seconds without a renewal.
+Each host write atomically removes any device entry (with its indices,
+registration and confirmations) and any other label's host entry holding the
+host's node key; this process then invalidates any evicted non-host entry from
+its peer cache (`Directory.InvalidateNonHost`) and disconnects its signaling
+stream. `enginePeers` (`internal/directconn/peers.go`) also skips the engine's
+own node key so an entry enrolled by an older replica never causes `SetPeers` to
+refuse the peer list. The engine writes a confirmation of a device when the
+engine confirms a direct path, and renews each live confirmation every 30
+seconds. When `Engine.Registration` reaches the 64-confirmation wire limit,
+`directConfirmations` (`internal/directconn/engine.go`) reads `Engine.Path` for
+each installed peer so hosts with more than 64 direct devices publish
+confirmations for all of them. An unchanged confirmation renews its lifetime
+without waking the device's held netmap. An event, not a renewal, clears a
+dropped confirmation. Both entries live 90 seconds without a renewal.
 
 ### Clock Rule
 
@@ -645,8 +660,12 @@ The serving host decides the class of a path, never the client.
   `direct` only when the API host serves the media and its path to the device is
   live and confirmed (`internal/api/handlers/playback_direct.go`). A reused session
   transport or a seek re-anchor keeps the session's attribution.
-- Each engine counts the path as direct when its own ping gets a direct pong.
-  The host probes every 500 ms, so a device can see a working path first.
+- Each engine validates a direct path when its own disco ping gets a direct
+  pong, and keeps that path live for 2.5 seconds after the newest direct pong or
+  acknowledged QUIC data on that address. Magicsock probes each leased peer on
+  its own jittered timer (no peer waits for another and there is no peer cap),
+  backing off from 500 ms up to 5 seconds while a peer is idle with no direct
+  path, so a device can see a working path before the API host does.
   A start that requests `direct` and a probe receipt on the direct path use
   `AwaitDevice` (`internal/directconn/settle.go`). An immediate answer takes
   one store read. After a wait, even a timeout, a fresh read checks enrollment,
@@ -657,10 +676,10 @@ The serving host decides the class of a path, never the client.
   the device's first confirmation. A `direct_only` peer with registered
   endpoints and no confirmations yet gets the same wait. Automatic can fall
   back immediately in that gap. A stale host confirmation does not qualify.
-  Both cases use `pathSettleBudget` (750 ms). This allows one probe interval
-  plus time for the reply and publication. The engine probes 32 peers at a
-  time with a 500 ms timeout. Enough unresponsive peers can delay the next
-  ping past the deadline. The host then answers with the evidence it has.
+  Both cases use `pathSettleBudget` (750 ms). This allows a prompt probe round
+  trip plus time for confirmation publication. When the peer's probe timer has
+  backed off or the reply and publication take longer than the budget, the wait
+  runs out and the host answers with the evidence it has.
 - A direct replan uses the existing attempt lookup to skip the preliminary
   device read for another profile, a stale plan or a completed replay.
   Concurrent replans for the same account and device share the preliminary
@@ -795,7 +814,8 @@ in `internal/directconn/engine_test.go` holds this rule.
 
 The order builds on [API server shutdown](api-shutdown.md).
 
-1. When readiness fails, `Service.BeginDrain` makes enrollment answer `503
+1. When readiness fails, `Service.BeginDrain` makes enrollment and the
+   regular-path speed check (after ticket verification) answer `503
    dependency_unavailable` with `Retry-After: 5` and marks the API host `draining`
    in the capability document. Every other direct request serves as normal during
    `SILO_SHUTDOWN_DELAY`. A netmap that answered at once now would make every
@@ -807,7 +827,7 @@ The order builds on [API server shutdown](api-shutdown.md).
    coordination service stopping, so every netmap call answers at once, and wakes
    every held netmap. Held netmaps would otherwise keep `srv.Shutdown` waiting for
    their 25-second hold.
-3. The engine's stop then drains the HTTP/3 server and joins `Serve`. Open streams
+3. The engine's stop then drains the HTTP/3 server. Open streams
    may run until 5 seconds before the shutdown context's deadline (the 30-second
    budget, which resident plugins also spend while they stop, leaves up to 25
    seconds); the server then closes them, and that cut is logged, not returned as a

@@ -4,12 +4,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdh"
+	"crypto/tls"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
-	"net/http"
 	"net/netip"
 	"reflect"
 	"slices"
@@ -21,8 +20,8 @@ import (
 	"time"
 
 	"github.com/darthShadow/shunpike/coordination/protocol"
+	"github.com/darthShadow/shunpike/coordination/server"
 	"github.com/darthShadow/shunpike/engine"
-	"github.com/darthShadow/shunpike/engine/peerhttp3"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/Silo-Server/silo-server/internal/cache"
@@ -46,9 +45,11 @@ type lifecycleEngine struct {
 	// static is the last list the announcer set; staticSets counts the calls.
 	static     []netip.AddrPort
 	staticSets int
-	// stun and live are what STUNEndpoints and LiveConfirmations report.
-	stun []netip.AddrPort
-	live []engine.LiveConfirmation
+	// stun, report and live are what STUNEndpoints, STUNReport and
+	// LiveConfirmations report.
+	stun   []netip.AddrPort
+	report engine.STUNReport
+	live   []engine.LiveConfirmation
 	// endpoints is what Endpoints reports; it fails until setEndpoints is called,
 	// as an engine that has no list to give.
 	endpoints    []engine.Endpoint
@@ -80,6 +81,12 @@ func (e *lifecycleEngine) STUNEndpoints() []netip.AddrPort {
 	e.stateMu.Lock()
 	defer e.stateMu.Unlock()
 	return slices.Clone(e.stun)
+}
+
+func (e *lifecycleEngine) STUNReport() engine.STUNReport {
+	e.stateMu.Lock()
+	defer e.stateMu.Unlock()
+	return e.report
 }
 
 func (e *lifecycleEngine) LiveConfirmations() []engine.LiveConfirmation {
@@ -147,7 +154,6 @@ func (e *lifecycleEngine) setRegistration(reg protocol.Registration, fire bool) 
 
 func (e *lifecycleEngine) LocalPort() uint16                    { return e.port }
 func (e *lifecycleEngine) RegistrationChanged() <-chan struct{} { return e.changed }
-func (e *lifecycleEngine) PacketConn() net.PacketConn           { return nil }
 func (e *lifecycleEngine) SetPeers(peers []engine.Peer) error {
 	e.stateMu.Lock()
 	err := e.peersErr
@@ -169,47 +175,35 @@ func (e *lifecycleEngine) Close() error {
 	return nil
 }
 
-// lifecycleServer's Serve blocks until Shutdown, as http3.Server.Serve does; a
-// Serve that returned on its own would be an unexpected exit.
+// lifecycleServer is the HTTP/3 server registered on a fake engine.
 type lifecycleServer struct {
 	engine   *lifecycleEngine
 	events   *[]string
 	eventsMu *sync.Mutex
-	stopped  chan struct{}
-	stopOnce sync.Once
 }
 
-func (s *lifecycleServer) Serve(net.PacketConn) error {
-	s.eventsMu.Lock()
-	*s.events = append(*s.events, fmt.Sprintf("serve %d", s.engine.id))
-	s.eventsMu.Unlock()
-	<-s.stopped
-	return http.ErrServerClosed
-}
 func (s *lifecycleServer) Shutdown(context.Context) error {
 	s.eventsMu.Lock()
 	defer s.eventsMu.Unlock()
 	*s.events = append(*s.events, fmt.Sprintf("shutdown %d", s.engine.id))
-	s.stopOnce.Do(func() { close(s.stopped) })
 	return nil
 }
 
 type lifecycleFixture struct {
-	t           *testing.T
-	name        string
-	cancel      context.CancelFunc
-	store       *memorySettings
-	cfg         Config
-	svc         *Service
-	logs        bytes.Buffer
-	engines     []*lifecycleEngine
-	events      []string
-	eventsMu    sync.Mutex
-	calls       int
-	serverPeers [][]engine.Peer
-	renewals    int
-	start       time.Time
-	blocked     chan struct{}
+	t        *testing.T
+	name     string
+	cancel   context.CancelFunc
+	store    *memorySettings
+	cfg      Config
+	svc      *Service
+	logs     bytes.Buffer
+	engines  []*lifecycleEngine
+	events   []string
+	eventsMu sync.Mutex
+	calls    int
+	renewals int
+	start    time.Time
+	blocked  chan struct{}
 	// leased is set when the fixture installs a Redis lease; its first grant
 	// waits engineLeaseTTL before an engine starts. From failFrom after start,
 	// renewals fail or block as the name says. leaseLost makes the key belong to
@@ -236,6 +230,7 @@ func newLifecycleFixture(t *testing.T, name string) *lifecycleFixture {
 		f.cfg.Tuning.DirectUDPPort = 0
 	}
 	f.cfg.Logger = slog.New(slog.NewTextHandler(&f.logs, nil))
+	f.cfg.TLS = &tls.Config{}
 	f.cfg.newEngine = f.newEngine
 	f.cfg.newServer = f.newServer
 	// These cases sleep past settingsRecheck; a recheck tick at the same fake
@@ -260,6 +255,9 @@ func (f *lifecycleFixture) newEngine(_ context.Context, c engine.Config) (engine
 	if int(c.Port) != f.cfg.Tuning.DirectUDPPort {
 		f.t.Errorf("requested port = %d, want %d", c.Port, f.cfg.Tuning.DirectUDPPort)
 	}
+	if s := c.Serve; s == nil || s.Policy.MaxStreamReceiveWindow != 0 || s.Policy.InitialStreamReceiveWindow != 0 || s.Policy.ACKDecimation {
+		f.t.Errorf("server policy widens measured arm: %+v", s)
+	}
 	if f.name == "start failure" {
 		return nil, errors.New("start refused")
 	}
@@ -275,19 +273,15 @@ func (f *lifecycleFixture) newEngine(_ context.Context, c engine.Config) (engine
 	return e, nil
 }
 
-func (f *lifecycleFixture) newServer(e engineHandle, p peerhttp3.Policy) engineServer {
+func (f *lifecycleFixture) newServer(e engineHandle) (engineServer, error) {
 	fake, ok := e.(*lifecycleEngine)
 	if !ok {
 		f.t.Fatalf("engine type %T", e)
 	}
-	f.serverPeers = append(f.serverPeers, append([]engine.Peer(nil), fake.peers...))
 	f.eventsMu.Lock()
 	f.events = append(f.events, fmt.Sprintf("server %d", fake.id))
 	f.eventsMu.Unlock()
-	if p.MaxStreamReceiveWindow != 0 || p.InitialStreamReceiveWindow != 0 || p.ACKDecimation {
-		f.t.Errorf("server policy widens measured arm: %+v", p)
-	}
-	return &lifecycleServer{engine: fake, events: &f.events, eventsMu: &f.eventsMu, stopped: make(chan struct{})}
+	return &lifecycleServer{engine: fake, events: &f.events, eventsMu: &f.eventsMu}, nil
 }
 
 func (f *lifecycleFixture) installLease() {
@@ -449,8 +443,13 @@ func (f *lifecycleFixture) checkDrift() {
 	if int(f.engines[1].port) != f.cfg.Tuning.DirectUDPPort {
 		f.t.Errorf("restart bound %d", f.engines[1].port)
 	}
-	if f.name == "restart replays peers" && (len(f.serverPeers) != 2 || !reflect.DeepEqual(f.serverPeers[1], peers)) {
-		f.t.Fatalf("peers at server factory=%+v, want %+v", f.serverPeers, peers)
+	if f.name == "restart replays peers" {
+		// The new engine holds the peers, and its server registered before they
+		// were installed.
+		registered, installed := slices.Index(f.events, "server 2"), slices.Index(f.events, "peers 2")
+		if !reflect.DeepEqual(f.engines[1].peers, peers) || registered < 0 || installed < registered {
+			f.t.Fatalf("restarted engine peers=%+v events=%v, want %+v installed after server 2", f.engines[1].peers, f.events, peers)
+		}
 	}
 	shutdown, closed := -1, -1
 	for i, event := range f.events {
@@ -498,6 +497,153 @@ func TestEngineLifecycle(t *testing.T) {
 	}
 }
 
+// A registration carries at most protocol.MaxConfirmations confirmations, the
+// first by peer key. Past that the server reads each peer's path, so the peer a
+// lower key pushes off the list keeps its confirmation.
+func TestConfirmationsPastTheRegistrationLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newHostFixture(t, "enabled")
+		defer f.cleanup()
+		devices := make([]server.Principal, protocol.MaxConfirmations+1)
+		for i := range devices {
+			devices[i] = f.enrollAndRegister(i+1, "tv", testNodeKey(byte(i+1)), "automatic")
+		}
+		e := f.engines[0]
+		// goLive makes the paths of these peers direct and reports the
+		// registration the engine gives for them.
+		goLive := func(live []server.Principal) {
+			reg, _ := e.Registration()
+			reg.Confirmations = nil
+			paths := make(map[protocol.NodeKey]engine.PathStatus, len(live))
+			for _, p := range live {
+				paths[p.NodeKey] = engine.PathStatus{Class: engine.PathDirect, Endpoint: testDeviceAddr}
+				if len(reg.Confirmations) < protocol.MaxConfirmations {
+					reg.Confirmations = append(reg.Confirmations, protocol.Confirmation{Peer: p.NodeKey, DiscoKey: testDeviceDisco, Endpoint: testDeviceAddr})
+				}
+			}
+			e.stateMu.Lock()
+			e.paths = paths
+			e.stateMu.Unlock()
+			e.setRegistration(reg, true)
+			synctest.Wait()
+		}
+		// The lowest key goes live last.
+		goLive(devices[1:])
+		goLive(devices)
+		for i, device := range devices {
+			if apiHost(t, f.netmap(device, "")).Confirmation == nil {
+				t.Fatalf("device %d of %d has no API confirmation", i+1, len(devices))
+			}
+		}
+	})
+}
+
+// The nat_mapping row follows the engine's STUN report, and a report without a
+// verdict leaves what the probe found.
+func TestNATMappingRowFollowsSTUNReport(t *testing.T) {
+	first := netip.MustParseAddrPort("203.0.113.7:8094")
+	second := netip.MustParseAddrPort("203.0.113.7:40000")
+	probeOn := Feature{Feature: featureNATMapping, State: stateOn, Detail: "probe"}
+	probeVaries := Feature{Feature: featureNATMapping, State: stateDegraded, Reason: reasonMappingVaries, Detail: "probe"}
+	for name, tc := range map[string]struct {
+		report      engine.STUNReport
+		probe, want Feature
+	}{
+		"yes": {
+			report: engine.STUNReport{Endpoints: []netip.AddrPort{first, second}, MappingVariesByDest: engine.TriYes},
+			probe:  probeOn,
+			want:   Feature{Feature: featureNATMapping, State: stateDegraded, Reason: reasonMappingVaries, Detail: first.String() + "," + second.String()},
+		},
+		"no": {
+			report: engine.STUNReport{Endpoints: []netip.AddrPort{first}, MappingVariesByDest: engine.TriNo},
+			probe:  probeVaries,
+			want:   Feature{Feature: featureNATMapping, State: stateOn, Detail: first.String()},
+		},
+		"unknown": {
+			report: engine.STUNReport{Endpoints: []netip.AddrPort{first}, MappingVariesByDest: engine.TriUnknown},
+			probe:  probeVaries,
+			want:   probeVaries,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newLifecycleFixture(t, "enabled")
+				defer f.cleanup()
+				f.apply()
+				e := f.engines[0]
+				e.stateMu.Lock()
+				e.report = tc.report
+				e.stateMu.Unlock()
+				e.changed <- struct{}{}
+				synctest.Wait()
+				rows := []Feature{tc.probe}
+				f.svc.overlayNATMapping(rows)
+				if !reflect.DeepEqual(rows[0], tc.want) {
+					t.Fatalf("row = %+v, want %+v", rows[0], tc.want)
+				}
+			})
+		})
+	}
+}
+
+// An older replica can enroll the server's own key. The host write removes that
+// entry from the store, and this process forgets the device and closes its
+// stream without waiting for a cache refresh. The first write of a new engine
+// also replaces the cached host entry an earlier engine left.
+func TestPublishHostEvictsDeviceUnderHostKey(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newHostFixture(t, "enabled")
+		defer f.cleanup()
+		defer func() { _ = f.coord.Close() }()
+		device := newRegionDevice(t, f.coord, "tv")
+		device.register(t, f.coord)
+		closed := device.connect(t, f.coord, device.principal)
+		synctest.Wait()
+		cached := func() bool {
+			return slices.ContainsFunc(f.coord.directory.Devices(), func(e server.PeerEntry) bool { return e.NodeKey == device.nodeKey })
+		}
+		if !cached() {
+			t.Fatal("the registered device is not in the peer cache")
+		}
+		// The engine publishes the key the device holds.
+		e := f.engines[0]
+		e.stateMu.Lock()
+		e.reg.NodeKey = device.nodeKey
+		e.stateMu.Unlock()
+		// A released gate makes this a renewal, where the eviction alone clears
+		// the cache.
+		released := newDialGate()
+		released.release(func() {})
+		f.svc.publishHost(f.coord, e, &hostPublication{gate: released, cleared: true})
+		synctest.Wait()
+		if cached() {
+			t.Fatal("the evicted device is still in the peer cache")
+		}
+		select {
+		case <-closed:
+		default:
+			t.Fatal("the evicted device's signaling stream is still open")
+		}
+
+		// A new engine in this process keeps the node key and brings a new
+		// discovery key.
+		old, err := f.coord.directory.LookupWait(t.Context(), device.nodeKey)
+		if err != nil || !old.IsHost {
+			t.Fatalf("cached host = %+v, %v; want the host entry", old, err)
+		}
+		fresh := old.DiscoKey
+		fresh[0]++
+		e.stateMu.Lock()
+		e.reg.DiscoKey = fresh
+		e.stateMu.Unlock()
+		f.svc.publishHost(f.coord, e, &hostPublication{gate: newDialGate(), cleared: true})
+		got, err := f.coord.directory.LookupWait(t.Context(), device.nodeKey)
+		if err != nil || got.DiscoKey != fresh {
+			t.Fatalf("host after the new engine's first write = disco %v, %v; want %v", got.DiscoKey, err, fresh)
+		}
+	})
+}
+
 func TestKnobsNeverWidenAuthority(t *testing.T) {
 	base, _ := tuning.Parse(func(string) string { return "" })
 	knobs := []tuning.Config{base}
@@ -522,11 +668,15 @@ func TestKnobsNeverWidenAuthority(t *testing.T) {
 	for i, c := range knobs {
 		t.Run(fmt.Sprintf("knob_%d", i), func(t *testing.T) {
 			values := settings{enabled: true, portMapping: true, stunServers: "stun.example:3478"}
-			cfg := Config{SecretKey: bytes.Repeat([]byte{1}, 32), Tuning: c, Logger: slog.New(slog.DiscardHandler)}
-			got, p, _, err := buildEngineConfig(cfg, values)
+			cfg := Config{SecretKey: bytes.Repeat([]byte{1}, 32), Tuning: c, Logger: slog.New(slog.DiscardHandler), TLS: &tls.Config{}}
+			got, _, err := buildEngineConfig(cfg, values)
 			if err != nil {
 				t.Fatal(err)
 			}
+			if got.Serve == nil {
+				t.Fatal("engine config has no accept side")
+			}
+			p := got.Serve.Policy
 			automaticDevice := protocol.NodeKey{3}
 			if got.RelayedDataAllowed != nil && got.RelayedDataAllowed(automaticDevice) {
 				t.Fatal("engine knob permits relayed data for automatic device")
@@ -593,6 +743,7 @@ func TestShutdownClosesEngineBeforeReleasingLease(t *testing.T) {
 		f.cfg = testConfig(f.store)
 		f.cfg.SecretKey = bytes.Repeat([]byte{0x41}, 32)
 		f.cfg.Tuning, _ = tuning.Parse(func(string) string { return "" })
+		f.cfg.TLS = &tls.Config{}
 		f.cfg.newEngine = f.newEngine
 		f.cfg.newServer = f.newServer
 		client := redis.NewClient(&redis.Options{Addr: "127.0.0.1:6379"})

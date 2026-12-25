@@ -32,6 +32,8 @@ type outsideRecord struct {
 	mu sync.Mutex
 	// stun are the STUN endpoints of the last sample.
 	stun []netip.AddrPort
+	// report is the engine's STUN report of the last sample.
+	report engine.STUNReport
 	// at is the latest outside last-pong time. It never decreases.
 	at time.Time
 	// endpoints is the last list the engine reported, and haveEndpoints is set
@@ -40,9 +42,11 @@ type outsideRecord struct {
 	haveEndpoints bool
 }
 
-func (r *outsideRecord) setSTUN(endpoints []netip.AddrPort) {
+// setSTUN stores what the engine's last netcheck says about its own socket.
+func (r *outsideRecord) setSTUN(e engineHandle) {
+	stun, report := e.STUNEndpoints(), e.STUNReport()
 	r.mu.Lock()
-	r.stun = endpoints
+	r.stun, r.report = stun, report
 	r.mu.Unlock()
 }
 
@@ -85,7 +89,7 @@ func (r *outsideRecord) read() (stun []netip.AddrPort, at time.Time) {
 // confirmations are classified only when one is live, and the interface list is
 // read only then.
 func (r *outsideRecord) sample(e engineHandle, withConfirmations bool) {
-	r.setSTUN(e.STUNEndpoints())
+	r.setSTUN(e)
 	if !withConfirmations {
 		return
 	}
@@ -187,20 +191,16 @@ func interfacePrefixes() ([]netip.Prefix, error) {
 // whether a mapping varies, and a failed probe stays visible.
 //
 //	probe row neither on nor mapping_varies   the probe's row stays
-//	no STUN endpoint, no record, or fence      the probe's row stays
-//	netcheck saw the mapping vary              degraded/mapping_varies
-//	more than one endpoint in a family         degraded/mapping_varies
-//	otherwise                                  on
+//	no report, or the fence closed            the probe's row stays
+//	report says the mapping varies            degraded/mapping_varies
+//	more than one IPv6 endpoint               degraded/mapping_varies
+//	report says it does not vary              on
+//	report has no verdict                     the probe's row stays
 //
-// netcheck's verdict is the local-port guess magicsock adds to the endpoint
-// list only when the engine's STUN servers saw its IPv4 mapping vary. The STUN
-// endpoints alone can't show it, because they leave out an endpoint seen only
-// once, which is what one reply from each server gives. magicsock keeps the
-// first source of an address, so a guess equal to the STUN address (the router
-// kept the engine's port toward the first server only) reads on. magicsock also
-// keeps advertising an endpoint for about five minutes after it last sees it,
-// so the row can stay degraded that long after the mapping stops varying. The
-// detail lists the engine's STUN endpoints.
+// The report's verdict covers IPv4 only, so IPv6 is judged by the endpoints it
+// lists. The verdict is unknown before the first netcheck finishes and when
+// fewer than two STUN servers answered, and an unknown one never clears what the
+// probe found. The detail lists the report's endpoints.
 func (s *Service) overlayNATMapping(features []Feature) {
 	i := slices.IndexFunc(features, func(f Feature) bool { return f.Feature == featureNATMapping })
 	if i < 0 {
@@ -210,44 +210,38 @@ func (s *Service) overlayNATMapping(features []Feature) {
 	if f.State != stateOn && f.Reason != reasonMappingVaries {
 		return
 	}
-	stun, varies := s.engineSTUN()
-	if len(stun) == 0 {
+	report := s.engineSTUNReport()
+	v6 := 0
+	endpoints := make([]string, len(report.Endpoints))
+	for j, e := range report.Endpoints {
+		if !e.Addr().Unmap().Is4() {
+			v6++
+		}
+		endpoints[j] = e.String()
+	}
+	varies := report.MappingVariesByDest == engine.TriYes || v6 > 1
+	if !varies && report.MappingVariesByDest != engine.TriNo {
 		return
 	}
-	v4, v6 := map[netip.AddrPort]struct{}{}, map[netip.AddrPort]struct{}{}
-	endpoints := make([]string, 0, len(stun))
-	for _, e := range stun {
-		family := v4
-		if !e.Addr().Unmap().Is4() {
-			family = v6
-		}
-		if _, seen := family[e]; seen {
-			continue
-		}
-		family[e] = struct{}{}
-		endpoints = append(endpoints, e.String())
-	}
 	f.State, f.Reason, f.Detail = stateOn, "", strings.Join(endpoints, ",")
-	if varies || len(v4) > 1 || len(v6) > 1 {
+	if varies {
 		f.State, f.Reason = stateDegraded, reasonMappingVaries
 	}
 }
 
-// engineSTUN returns the STUN endpoints of this process's engine record, and
-// whether its endpoint list holds magicsock's local-port guess. It returns nil
-// when there is no record or its fence is closed.
-func (s *Service) engineSTUN() (stun []netip.AddrPort, varies bool) {
+// engineSTUNReport returns the STUN report of this process's engine record. It
+// returns the zero report when there is no record or its fence is closed.
+func (s *Service) engineSTUNReport() engine.STUNReport {
 	l := s.lifecycle
 	l.mu.Lock()
 	rec := l.outside
 	l.mu.Unlock()
 	if rec == nil || !rec.fence.open() {
-		return nil, false
+		return engine.STUNReport{}
 	}
-	stun, _ = rec.read()
-	endpoints, _ := rec.readEndpoints()
-	varies = slices.ContainsFunc(endpoints, func(e engine.Endpoint) bool { return e.Source == engine.SourceSTUNLocalPort })
-	return stun, varies
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	return rec.report
 }
 
 // overlayReachability rewrites the reachability row from this process's

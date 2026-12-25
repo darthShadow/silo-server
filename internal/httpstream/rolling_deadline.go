@@ -21,7 +21,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/quic-go/quic-go"
+	"github.com/darthShadow/shunpike/engine"
 )
 
 const (
@@ -247,8 +247,7 @@ func (s *RollingDeadlineWriter) Outcome(ctx context.Context) StreamOutcome {
 // connections have one definition throughout the server. A QUIC idle timeout is
 // a dead peer, not a write stall, so it has its own outcome.
 func ClassifyOutcome(firstWriteErr, ctxErr error) StreamOutcome {
-	var idle *quic.IdleTimeoutError
-	if errors.As(firstWriteErr, &idle) {
+	if errors.Is(firstWriteErr, engine.ErrIdleTimeout) {
 		return OutcomePeerTimeout
 	}
 	if isTimeoutError(firstWriteErr) {

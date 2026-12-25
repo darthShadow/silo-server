@@ -44594,6 +44594,14 @@
             "description": "Opaque revision of this document",
             "type": "string"
           },
+          "speed_test_url": {
+            "description": "Base URL of the speed check of the regular path, whose ping and down operations take the enrollment ticket. A value that starts with / is appended to the saved base URL. Absent when the capability is disabled",
+            "examples": [
+              "/api/v2/direct-connections/speed-test"
+            ],
+            "format": "uri-reference",
+            "type": "string"
+          },
           "state": {
             "description": "Support and configuration state, not health",
             "enum": [
@@ -221623,7 +221631,7 @@
         "x-silo-service-backed": true
       },
       "post": {
-        "description": "Enrolling the same device again with the same node key renews the lease. A new node key replaces the entry and ends the old ticket. 409 direct_device_limit means the account holds the most devices it may; show the limit. 409 direct_node_key_conflict means another device holds the node key; make a new key and enroll again. 409 capability_disabled means an administrator turned direct connections off.",
+        "description": "Enrolling the same device again with the same node key renews the lease. A new node key replaces the entry and ends the old ticket. 409 direct_device_limit means the account holds the most devices it may; show the limit. 409 direct_node_key_conflict means the node key is already in use; make a new key and enroll again. 409 capability_disabled means an administrator turned direct connections off.",
         "operationId": "enrollDirectConnectionDevice",
         "parameters": [
           {
@@ -222199,6 +222207,16 @@
             },
             "description": "Handshake refused."
           },
+          "408": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Handshake refused."
+          },
           "409": {
             "content": {
               "application/problem+json": {
@@ -222237,6 +222255,347 @@
         "x-silo-class": "public",
         "x-silo-raw-protocol": "websocket",
         "x-silo-raw-reason": "Enrollment ticket and entry checks precede the upgrade; the stream closes at the ticket's expiry or when the entry is revoked.",
+        "x-silo-service-backed": true
+      }
+    },
+    "/api/v2/direct-connections/speed-test/down": {
+      "get": {
+        "operationId": "downloadDirectConnectionSpeedTest",
+        "parameters": [
+          {
+            "description": "The enrollment ticket; a missing or invalid one is 401. Never log it.",
+            "in": "header",
+            "name": "Silo-Signaling-Ticket",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Marks the request as a speed test.",
+            "in": "header",
+            "name": "Shunpike-Test",
+            "required": true,
+            "schema": {
+              "enum": [
+                "1"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only a check is served, and the parameter appears once.",
+            "in": "query",
+            "name": "mode",
+            "required": true,
+            "schema": {
+              "enum": [
+                "check"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "The bit rate the path must carry, in bits per second.",
+            "in": "query",
+            "name": "need",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "maximum": 10000000000,
+              "minimum": 100000,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Paced random bytes. The client ends the request once it has judged the path."
+          },
+          "400": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Refused."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Refused."
+          },
+          "403": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Refused."
+          },
+          "404": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Refused."
+          },
+          "408": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Refused."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Refused."
+          },
+          "429": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Refused.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Refused."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Refused."
+          },
+          "505": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Refused."
+          }
+        },
+        "summary": "Download paced bytes to judge whether the regular path carries a bit rate. Authenticated by the enrollment ticket. The bytes sent count against the account's bandwidth probe budget, and each check holds 200,000,000 bytes of it while it runs.",
+        "tags": [
+          "direct-connections"
+        ],
+        "x-silo-class": "public",
+        "x-silo-raw-protocol": "speed-test",
+        "x-silo-raw-reason": "A throughput check needs an unbuffered, uncompressible byte stream the client can time and abandon mid-transfer.",
+        "x-silo-service-backed": true
+      }
+    },
+    "/api/v2/direct-connections/speed-test/ping": {
+      "get": {
+        "operationId": "pingDirectConnectionSpeedTest",
+        "parameters": [
+          {
+            "description": "The enrollment ticket; a missing or invalid one is 401. Never log it.",
+            "in": "header",
+            "name": "Silo-Signaling-Ticket",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Marks the request as a speed test.",
+            "in": "header",
+            "name": "Shunpike-Test",
+            "required": true,
+            "schema": {
+              "enum": [
+                "1"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Answered."
+          },
+          "400": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Refused."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Refused."
+          },
+          "403": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Refused."
+          },
+          "404": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Refused."
+          },
+          "408": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Refused."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Refused."
+          },
+          "429": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Refused.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Refused."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Refused."
+          },
+          "505": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Refused."
+          }
+        },
+        "summary": "Time a round trip over the regular path, for the speed check. Authenticated by the enrollment ticket.",
+        "tags": [
+          "direct-connections"
+        ],
+        "x-silo-class": "public",
+        "x-silo-raw-protocol": "speed-test",
+        "x-silo-raw-reason": "The speed test reads its own headers and sets its own deadlines on the connection.",
         "x-silo-service-backed": true
       }
     },

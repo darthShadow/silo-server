@@ -19,7 +19,8 @@ import (
 // The store cases below run against miniredis. The disposable-Redis lab file
 // (store_redis_lab_test.go) keeps the cases that need a real server and shares
 // these fixtures with it.
-var labLabels = []string{"api", "host"}
+// The labels are the file's own "api" and those of shunpike's store suite.
+var labLabels = []string{"api", "host", "other", "old", "new", "one", "two"}
 
 var labNow = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
@@ -78,9 +79,17 @@ func (s *redisClockStore) at(now time.Time) {
 	s.last = now
 }
 
-func (s *redisClockStore) PutDevice(ctx context.Context, d server.Device, maxPerAccount int, now time.Time) (bool, error) {
+func (s *redisClockStore) PutDeviceReplacing(ctx context.Context, d server.Device, replacing []byte, maxPerAccount int, now time.Time) (protocol.NodeKey, error) {
 	s.at(now)
-	return s.redisStore.PutDevice(ctx, d, maxPerAccount, now)
+	return s.redisStore.PutDeviceReplacing(ctx, d, replacing, maxPerAccount, now)
+}
+
+// DeleteDeviceIf sets Redis time and moves no TTL: the suite deletes at a lapsed
+// entry's deadline and then reads other entries at an earlier now, and an expired
+// key does not come back. The script's own lease comparison judges the entry.
+func (s *redisClockStore) DeleteDeviceIf(ctx context.Context, ref server.DeviceRef, nodeKey protocol.NodeKey, policy []byte, now time.Time) (bool, error) {
+	s.mr.SetTime(now)
+	return s.redisStore.DeleteDeviceIf(ctx, ref, nodeKey, policy, now)
 }
 
 func (s *redisClockStore) Device(ctx context.Context, ref server.DeviceRef, now time.Time) (server.Device, error) {

@@ -14,6 +14,8 @@ Jellyfin-compatible surface has no matching operation.
 | `registerDirectConnectionPeer` | POST `/api/v2/direct-connections/registration` | enrollment ticket | `204` |
 | `getDirectConnectionNetmap` | GET `/api/v2/direct-connections/netmap` | enrollment ticket | `200` netmap |
 | `connectDirectConnectionSignal` | GET `/api/v2/direct-connections/signal` | enrollment ticket | `101` WebSocket |
+| `pingDirectConnectionSpeedTest` | GET `/api/v2/direct-connections/speed-test/ping` | enrollment ticket | `204` |
+| `downloadDirectConnectionSpeedTest` | GET `/api/v2/direct-connections/speed-test/down` | enrollment ticket | `200` binary stream |
 | `listAdminDirectConnectionPeers` | GET `/api/v2/admin/direct-connections/peers` | acting administrator | `200` peer page |
 | `getAdminDirectConnectionsStatus`, `getAdminDirectConnectionsCapabilities` | GET `/api/v2/admin/direct-connections/status` and `/capabilities` | acting administrator | `200` |
 
@@ -38,7 +40,8 @@ unknown `state` as unavailable.
 |---|---|
 | `protocol_revision` | Opaque revision of the direct protocol; see [Protocol Revision](#protocol-revision). |
 | `coordination_url` | Base URL of registration, netmap and signal. Today it is `/api/v2/direct-connections`. |
-| `tls_pin` | Base64 SHA-256 of the SubjectPublicKeyInfo that the direct path and the local route present. It never authenticates `coordination_url`. |
+| `speed_test_url` | Optional base URL of the regular-path speed check (`ping` and `down`). Today it is `/api/v2/direct-connections/speed-test` while the toggle is on, and absent when `disabled` or `not_configured`. |
+| `tls_pin` | Base64 SHA-256 of the SubjectPublicKeyInfo that the direct path and the local route present. It never authenticates `coordination_url` or `speed_test_url`. |
 | `stun_servers` | The server's STUN servers as `host:port`; empty while the toggle is off. |
 | `ack_decimation` | Optional boolean, the value of `SILO_NET_DIRECT_ACK_DECIMATION`. |
 | `receive_window_mib` | Optional integer from 4 to 128, the clamped value of `SILO_NET_DIRECT_RECEIVE_WINDOW`. |
@@ -64,7 +67,7 @@ census the state is `unavailable`, and admin status gives the reason
 running and keeps serving devices it already serves (see the signaling gates
 below). `hosts` is empty
 while the toggle is off. A `not_configured` document has empty `protocol_revision`,
-`coordination_url` and `tls_pin`, and omits `ack_decimation` and
+`coordination_url` and `tls_pin`, and omits `speed_test_url`, `ack_decimation` and
 `receive_window_mib`.
 
 The engine runs on one API replica, so the host `state` is the answering
@@ -124,8 +127,8 @@ header `X-Silo-Device-Id` (1 to 128 characters) is required. The body has
   write may have made before it answers `503`.
 - An account holds at most 32 unexpired enrollments. The 33rd device gets `409
   direct_device_limit`; the server evicts none. A lapsed lease frees its slot.
-- A node key that another device holds gets `409 direct_node_key_conflict`. The
-  client makes a new key and enrolls again.
+- A node key that another device or a live host holds gets `409
+  direct_node_key_conflict`. The client makes a new key and enrolls again.
 - Enrollment answers `503 dependency_unavailable` with `Retry-After: 5` in four
   cases: the coordination store is unavailable, including when the device's stored
   entry cannot be read; the login session or the profile cannot be read; the replica has not yet
@@ -169,12 +172,14 @@ A withdrawal runs to its end when the request that caused it is canceled.
 
 ## Registration, Netmap and Signal
 
-The three operations take the ticket in the header `Silo-Signaling-Ticket`. They
+These three coordination operations and the two regular-path speed-check
+operations below take the ticket in the header `Silo-Signaling-Ticket`. They
 need no access token or cookie. The engine appends `registration`, `netmap` and
-`signal` to the base URL, as the shunpike module's wire protocol
-(`coordination/SPEC.md` in the module) defines.
+`signal` to `coordination_url`, as the shunpike module's wire protocol
+(`coordination/SPEC.md` in the module) defines, and appends `ping` and `down`
+to `speed_test_url`.
 
-Each call runs three gates in this order and stops at the first that fails:
+Each coordination call runs three gates in this order and stops at the first that fails:
 
 1. The ticket must verify and name a live enrollment with the same node key that
    the ticket's login session last enrolled or renewed: otherwise `401
@@ -231,7 +236,8 @@ is ready answers `408 request_timeout`.
 `GET /api/v2/direct-connections/signal` opens the signaling stream. The request
 carries `Upgrade: websocket`, `Sec-WebSocket-Protocol: derp` and the ticket. The
 refusals that check the ticket and the server are Problem Details: `401
-invalid_token` for the ticket, `409 capability_disabled` while the toggle is off,
+invalid_token` for the ticket, `408 request_timeout` when the request ends
+before the answer is ready, `409 capability_disabled` while the toggle is off,
 `503 dependency_unavailable` (with `Retry-After`) when this replica does not
 run the engine, the store is down, or the replica has not read the settings yet,
 and `500 internal_error` for any other unexpected failure. A request that does not offer `derp`, or
@@ -244,6 +250,51 @@ pass, which runs at most 10 seconds after the previous pass, once the store
 confirms the withdrawal. A pass that cannot read the store leaves the stream for
 the next pass, and ticket expiry stays the backstop. The
 `direct_signaling` limit does not apply to the stream.
+
+`GET /api/v2/direct-connections/speed-test/ping` (`pingDirectConnectionSpeedTest`)
+and `GET /api/v2/direct-connections/speed-test/down`
+(`downloadDirectConnectionSpeedTest`) measure the regular HTTPS path so a client
+can decide whether to leave a slow direct stream. Uploads (`PUT /up`) and other
+subpaths are not registered. Both operations run on the regular HTTPS listener
+only and do not use the `direct_signaling` IP rate limit. Each request is
+checked in this order before the speed-test handler runs:
+
+1. A request arriving on the direct path that reaches the route is refused with
+   plain-text `404` (a peer without direct evidence or absent from the peer
+   cache still gets plain-text `421` from the direct wrapper before the route
+   runs).
+2. The request must use HTTP/1.1; any other HTTP version gets plain-text `505`.
+   Reverse proxies in front of the API server must speak HTTP/1.1 upstream and
+   leave the response unbuffered and uncompressed for speed checks to work.
+3. The header `Shunpike-Test: 1` must appear once; missing, repeated or other
+   values get plain-text `403`.
+4. The ticket and capability gates run (gates 1 and 2 above, without the
+   replica-engine check so any replica sharing the store serves regular-path
+   checks), followed by a shutdown check that answers `503
+   dependency_unavailable` with `Retry-After: 5` while the server is draining.
+   Gate refusals are Problem Details: `401 invalid_token`, `408 request_timeout`,
+   `409 capability_disabled`, `503 dependency_unavailable` and `500
+   internal_error`.
+5. On `/down`, the query parameter `mode=check` must appear once (plain-text
+   `400` otherwise).
+6. On `/down`, the server reserves 200,000,000 bytes from the same
+   bandwidth-probe limiter that `getPlaybackBandwidthProbe` uses (at most 4
+   concurrent probes server-wide, 2 per account and 2,000,000,000 bytes per
+   account per 10 minutes), refusing an account over its budget with plain-text
+   `429` and `Retry-After` and refunding unsent bytes when the transfer ends.
+
+`/ping` answers `204` and spends no byte budget. `/down` validates `need` (the
+target bit rate in bits per second, 100,000 to 10,000,000,000; invalid gets
+plain-text `400`) inside the speed-test handler after the byte budget is
+reserved, so an account over its budget receives `429` before `need` is checked,
+and then answers `200` with `application/octet-stream` paced random bytes
+(`Cache-Control: no-store, no-transform`, `X-Accel-Buffering: no`) until the
+client closes the request or the check finishes. Both routes share one shunpike
+speed-test handler keyed by account and device, which runs at most 1 active test
+per device and 4 concurrent checks server-wide and caps pings per device (burst
+of 16, refilling at 8 per second). Exceeding any budget, slot or ping limit
+answers plain-text `429` with `Retry-After`. A `500` can be Problem Details or
+plain text.
 
 ## Peers Read
 
@@ -308,24 +359,24 @@ a failure.
 ## Problem Codes
 
 Registration, netmap and enrollment use the shared problem catalog. Two types are
-new, because each needs its own client behavior. The signal operation answers its
-gate refusals with the same types (see above).
+new, because each needs its own client behavior. The signal and speed-check
+operations answer their gate refusals with the same types (see above).
 
 | Status | Type or code | Operation | Client behavior |
 |---|---|---|---|
 | `409` | `direct_device_limit` | enrollment | Show the limit. |
 | `409` | `direct_node_key_conflict` | enrollment | Make a new node key and enroll again. |
-| `409` | `capability_disabled` | enrollment, registration, netmap | Direct connections are off; use the regular path. |
-| `401` | `invalid_token` | registration, netmap | Enroll again. |
+| `409` | `capability_disabled` | enrollment, registration, netmap, signal, speed check | Direct connections are off; use the regular path. |
+| `401` | `invalid_token` | registration, netmap, signal, speed check | Enroll again. |
 | `401` | `session_expired` | enrollment | The login session ended; sign in again. |
 | `403` | `permission_denied` | enrollment | An API key or a View as user session cannot enroll. |
-| `408` | `request_timeout` | registration, netmap | Retry. |
+| `408` | `request_timeout` | registration, netmap, signal, speed check | Retry. |
 | `413` | `payload_too_large` | registration | The body is over 65,536 bytes. |
 | `415` | `unsupported_media_type` | registration | Send JSON or no `Content-Type`. |
 | `422` | `validation_failed` | enrollment, registration, probe result | `body.node_key` and `body.connection_receipt` carry codes; see below. |
 | `429` | `rate_limited` | registration, netmap | Wait for `Retry-After`. |
 | `503` | `dependency_unavailable` | every operation in this document; the capability read answers it only while the replica has not read the settings, and reports a missing engine as `state` | Wait for `Retry-After`. |
-| `500` | `internal_error` | capability read, enrollment, registration, netmap, signal | An unexpected failure; retry later. |
+| `500` | `internal_error` | capability read, enrollment, registration, netmap, signal, speed check | An unexpected failure; retry later. |
 
 `Retry-After` is 5 seconds for a store outage, a draining server, a replica
 without the engine and a replica that has not read the direct-connection settings
@@ -363,7 +414,9 @@ and `direct`. A missing field means `regular`.
   for it, the device is not enrolled, direct connections are off, the path is not
   live, or a media proxy serves the media. A reused session transport and a seek
   re-anchor keep the session's value.
-- The API host pings each device every 500 ms. For a start or replan that
+- The API host probes each leased device on its own per-peer timer (no peer
+  waits for another), keeping a direct path live for 2.5 seconds after the
+  newest direct pong or acknowledged QUIC data. For a start or replan that
   requests `direct`, the host can wait up to 750 ms for its own confirmation.
   The engine must hold the device as a peer and the live registration must
   confirm this host engine. A `direct_only` device can also wait if it has
@@ -381,8 +434,9 @@ and `direct`. A missing field means `regular`.
 - After a timeout the host answers immediately for 30 seconds for the same
   device engine, registered endpoints and confirmed host endpoint, if any. A change
   to any of these or a confirmation by the host allows another wait.
-  If enough devices fail to answer pings, one probe round can exceed the
-  wait. The server then chooses the transport using its current evidence.
+  If the device's probe timer has backed off (up to 5 seconds while idle with no
+  direct path) or the reply and publication exceed the wait, the server chooses
+  the transport using its current evidence.
 - When the plan says `direct`, the client sends the requests it would send to its
   saved base URL, and only those, through the engine to the API host.
 - A failure recovery (`failure_recovery` or `seek_failure_recovery`) that moves
@@ -492,15 +546,21 @@ follows the wire rule.
    enroll again. On `409 direct_device_limit`, show the limit. On `409
    direct_node_key_conflict`, make a new node key and enroll again. Withdraw on
    sign-out.
-3. Engine: take the coordination base URL from `coordination_url`. A value that
-   starts with `/` is appended to the saved base URL and keeps its path. An absolute `https`
-   URL is used as is. The engine's TLS uses the platform's system trust, never `tls_pin`. Every
-   coordination request carries `Silo-Signaling-Ticket`; the engine never holds an
-   access token or cookie. Signaling dials the signal operation as a WebSocket
-   with subprotocol `derp`. The client applies `ack_decimation` and
+3. Engine: take the coordination base URL from `coordination_url` and, when
+   present, the regular-path speed-check base URL from `speed_test_url`. A value
+   that starts with `/` is appended to the saved base URL and keeps its path. An
+   absolute `https` URL is used as is for `coordination_url`, and for
+   `speed_test_url` only when it is at the saved base URL's hostname and port
+   (otherwise the client core refuses the host and the client is left without
+   one). The engine's TLS uses the platform's
+   system trust, never `tls_pin`. Every coordination request and regular-path
+   speed check carries `Silo-Signaling-Ticket` (speed checks also send
+   `Shunpike-Test: 1` over regular HTTPS with HTTP/1.1); the engine never holds
+   an access token or cookie. Signaling dials the signal operation as a
+   WebSocket with subprotocol `derp`. The client applies `ack_decimation` and
    `receive_window_mib` to new direct connections after each refetch. First-party
    engine: pass the base URL as `coordclient.Options.BaseURL` and return the
-   ticket from `Options.Headers`; start `peerhttp3.Policy` from `peerhttp3.DefaultClientPolicy()`
+   ticket from `Options.Headers`; start `engine.Policy` from `engine.DefaultDialPolicy()`
    and set `ACKDecimation` and, in bytes, `MaxStreamReceiveWindow`; `InitialStreamReceiveWindow`
    keeps the default of 4 MiB, and the module derives the connection windows
    from the stream windows.
@@ -652,17 +712,20 @@ discovery and port mapping are off and `port_mapping` is `off` with reason
 `admin_off`. Probe errors and timeouts produce `degraded/probe_failed`
 for the affected observations. A probe that sends and gets no STUN reply in either
 family leaves `nat_mapping`, `ipv4`, and `ipv6` at `off/probe_failed`.
-On the replica that runs the engine, once the engine has STUN results and the
-probe's `nat_mapping` row is `on` or `degraded/mapping_varies`, the row describes
-the engine's own UDP port instead of the probe's. It is `degraded/mapping_varies`
-when the engine's STUN servers saw its IPv4 mapping change by destination (the
-engine then registers a `stun_local_port` candidate) or saw more than one public
-endpoint in a family, and `on` otherwise. The engine keeps that candidate for
-about five minutes after it last sees it, so the row can stay degraded that long
-after the mapping stops varying. `detail` lists the engine's STUN endpoints. The
+On the replica that runs the engine, while its grant fence is open and the
+probe's `nat_mapping` row is `on` or `degraded/mapping_varies`, the row
+describes the engine's own UDP port once the engine's STUN report
+(`Engine.STUNReport`) reaches a verdict. It is `degraded/mapping_varies` when
+the report's IPv4 mapping varies by destination (two replies named different
+public endpoints) or the report lists more than one IPv6 public endpoint, and
+`on` when neither holds and IPv4 replies matched from at least two distinct STUN
+server addresses. When the IPv4 verdict is unknown (before the first netcheck
+finishes, when fewer than two distinct IPv4 STUN servers answered, or when the
+grant fence is closed) and IPv6 does not show more than one endpoint, the row
+keeps the probe's evidence. `detail` lists the report's STUN endpoints. The
 probe sends from a port of its own, which a router can map differently from the
-engine's port. Without engine results, or when the probe reached no verdict, the
-row keeps the probe's evidence.
+engine's port. When the probe reached no verdict, the row keeps the probe's
+evidence.
 Otherwise the `ipv4` and `ipv6` rows follow the probe's evidence for their family.
 A reply in the family makes the row `on`, with the address. A family the probe did
 not send in, where the host has no address, is `off/not_available`. A family the
@@ -688,16 +751,11 @@ The `engine` feature has kind `local`. It is `on` while the engine runs and `off
 otherwise. Its reasons include `disabled`, `udp_port_invalid`,
 `udp_port_bind_failed`, `engine_start_failed` and `state_store_unavailable`.
 `udp_port_bind_failed` means the engine could not bind the requested UDP port.
-`engine_start_failed` means the engine stopped or could not start for any other
-reason: its construction failed, or the HTTP/3 server stopped while the engine
-ran. After an HTTP/3 stop the row shows it from the stop, including while the
-restart is pending. The engine restarts once, after a settings read and, with
-Redis, a successful lease renewal or acquisition that both completed after the
-stop; the next such success permits the restart, and a failed read or renewal
-keeps it pending. Without Redis the read alone permits it. After a second stop
-the engine stays off until the settings or the replica gate change. A running
-engine reports `state_store_unavailable` while the coordination store refuses a
-host or confirmation write, until the next write succeeds. Both
+`engine_start_failed` means the engine could not start for any other reason: its
+construction, HTTP/3 server registration or initial peer installation failed.
+After a failed start the engine stays off until settings or the replica gate
+change. A running engine reports `state_store_unavailable` while the coordination
+store refuses a host or confirmation write, until the next write succeeds. Both
 `engine` and `direct` can report these replica reasons:
 
 | Reason | Meaning |
@@ -738,9 +796,9 @@ receive windows use the default with reason `invalid_default`; invalid UDP ports
 defaulting to `both`. An unrecognized value of one of these three turns that knob
 `off`, with reason `invalid`, as for the TCP knobs. These adjustments do not prevent
 process startup. `SILO_NET_DIRECT_RECEIVE_WINDOW` and
-`SILO_NET_DIRECT_ACK_DECIMATION` are client policy: the rows report the configured
-values, and no client receives them yet. They do not change the
-server's own engine or transport policy.
+`SILO_NET_DIRECT_ACK_DECIMATION` are client policy: the rows report the
+configured values, and the capability document passes them on as advice. They do
+not change the server's own engine or transport policy.
 
 The architecture and privilege invariants are in
 [Direct Connections](architecture/direct-connections.md). The web administrator

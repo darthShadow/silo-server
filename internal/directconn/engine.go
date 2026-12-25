@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
-	"net/http"
 	"net/netip"
 	"slices"
 	"sync"
@@ -15,7 +14,6 @@ import (
 	"github.com/darthShadow/shunpike/coordination/protocol"
 	"github.com/darthShadow/shunpike/coordination/server"
 	"github.com/darthShadow/shunpike/engine"
-	"github.com/darthShadow/shunpike/engine/peerhttp3"
 )
 
 const (
@@ -35,20 +33,20 @@ type engineHandle interface {
 	DiscoKey() protocol.DiscoKey
 	LocalPort() uint16
 	RegistrationChanged() <-chan struct{}
-	PacketConn() net.PacketConn
 	SetPeers([]engine.Peer) error
 	IsPeer(protocol.NodeKey) bool
 	Registration() (protocol.Registration, error)
 	Path(protocol.NodeKey) engine.PathStatus
 	SetAdvertisedEndpoints([]netip.AddrPort) error
 	STUNEndpoints() []netip.AddrPort
+	STUNReport() engine.STUNReport
 	Endpoints() ([]engine.Endpoint, error)
 	LiveConfirmations() []engine.LiveConfirmation
 	Close() error
 }
 
+// engineServer is the HTTP/3 server registered on one engine.
 type engineServer interface {
-	Serve(net.PacketConn) error
 	Shutdown(context.Context) error
 }
 
@@ -73,29 +71,17 @@ type engineState struct {
 	drift        chan engineHandle
 	eventsCancel context.CancelFunc
 	eventsDone   chan struct{}
-	serveDone    chan struct{}
 	shutdown     chan context.Context
 	shutdownErr  error
 	done         chan struct{}
-
-	// restartPending is set by an unexpected Serve exit. The restart waits for a
-	// settings read and, with Redis, a successful lease operation that both
-	// complete after the exit: reads above exitReads and lease successes above
-	// exitLease. restarted spends the budget of one restart; it refills when
-	// failed clears. mu protects reads; engineControl owns the other four.
-	restartPending bool
-	restarted      bool
-	reads          uint64
-	exitReads      uint64
-	exitLease      uint64
 
 	// handlerReady is set by HandlerReady; with Config.AwaitHandler no engine
 	// starts before it. mu protects it.
 	handlerReady bool
 
-	// graceless makes drainServer close every connection at once instead of
-	// waiting out the grace period; the lifecycle sets it for a stop caused by
-	// the lease and clears it after.
+	// graceless makes a stop skip the drain, so the engine closes every
+	// connection at once; the lifecycle sets it for a stop caused by the lease
+	// and clears it after.
 	graceless bool
 
 	// coord, paths, storeDown and coordWorkers belong to the coordination
@@ -122,20 +108,28 @@ type engineState struct {
 // settings or the replica gate changed while it was built.
 var errStaleStart = errors.New("direct engine start is stale")
 
-func buildEngineConfig(cfg Config, values settings) (engine.Config, peerhttp3.Policy, bool, error) {
-	policy := peerhttp3.DefaultServerPolicy()
-	policy.Loss = peerhttp3.LossProfile(cfg.Tuning.DirectBBRLoss)
+// acceptPolicy is the QUIC behavior of every connection the direct port
+// accepts: default receive credit, a 3 s keepalive and a 10 s idle limit.
+func acceptPolicy(loss string) engine.Policy {
+	return engine.Policy{Loss: engine.LossProfile(loss), ScaledStreamGapLimit: true, KeepAlive: 3 * time.Second, IdleTimeout: 10 * time.Second}
+}
+
+func buildEngineConfig(cfg Config, values settings) (engine.Config, bool, error) {
 	key, err := apiNodeKey(cfg.SecretKey)
 	if err != nil {
-		return engine.Config{}, policy, values.enabled, err
+		return engine.Config{}, values.enabled, err
 	}
 	if cfg.Tuning.DirectUDPPort < 1 || cfg.Tuning.DirectUDPPort > 65535 {
-		return engine.Config{}, policy, values.enabled, errors.New("invalid direct UDP port")
+		return engine.Config{}, values.enabled, errors.New("invalid direct UDP port")
 	}
+	policy := acceptPolicy(cfg.Tuning.DirectBBRLoss)
 	c := engine.Config{PrivateKey: key, Port: uint16(cfg.Tuning.DirectUDPPort), GSO: cfg.Tuning.DirectGSO,
 		PortMapping: values.portMapping, STUNServers: values.servers(), Logger: cfg.Logger.With(slog.String("component", "directconn"))}
+	if cfg.TLS != nil {
+		c.Serve = &engine.ServeConfig{TLS: cfg.TLS, Policy: policy}
+	}
 	// Nil RelayedDataAllowed denies send and receive for every device policy.
-	return c, policy, values.enabled, policy.Validate()
+	return c, values.enabled, policy.Validate()
 }
 
 func (s *Service) initEngine() {
@@ -145,16 +139,16 @@ func (s *Service) initEngine() {
 		s.cfg.newEngine = func(ctx context.Context, c engine.Config) (engineHandle, error) { return engine.New(ctx, c) }
 	}
 	if s.cfg.newServer == nil && s.cfg.ServerFactory != nil {
-		s.cfg.newServer = func(e engineHandle, p peerhttp3.Policy) engineServer {
+		s.cfg.newServer = func(e engineHandle) (engineServer, error) {
 			instance, ok := e.(*engine.Engine)
 			if !ok {
-				return nil
+				return nil, nil
 			}
-			srv := s.cfg.ServerFactory(instance, p)
+			srv, err := s.cfg.ServerFactory(instance)
 			if srv == nil {
-				return nil
+				return nil, err
 			}
-			return srv
+			return srv, err
 		}
 	}
 	go s.engineControl()
@@ -210,7 +204,6 @@ func (s *Service) setEngineSettings(values settings, event bool) {
 	l.mu.Lock()
 	retry := event || !l.ready || values != l.values
 	l.values, l.ready = values, true
-	l.reads++
 	if l.current == nil && l.feature.State == stateOff {
 		if reason := s.engineStopReason(values, s.ReplicaGate()); reason != "" {
 			l.feature.Reason = reason
@@ -229,11 +222,11 @@ func (s *Service) engineFeature() Feature {
 	return s.lifecycle.feature
 }
 
-// SetPeers replaces leased peers, copying the input, and replays them before
-// constructing the next HTTP/3 server. A live engine validates the list first;
-// a list it rejects is returned as an error and is not kept, so a restart never
-// replays it. With no live engine the list is staged unvalidated for the next
-// start.
+// SetPeers replaces leased peers, copying the input, and replays them into the
+// next engine once its HTTP/3 server is registered. A live engine validates the
+// list first; a list it rejects is returned as an error and is not kept, so a
+// restart never replays it. With no live engine the list is staged unvalidated
+// for the next start.
 func (s *Service) SetPeers(peers []engine.Peer) error {
 	l := s.lifecycle
 	l.peersMu.Lock()
@@ -271,12 +264,6 @@ func (s *Service) engineControl() {
 		s.publishEngineFeatures()
 		var deadline <-chan time.Time
 		var timer *time.Timer
-		// The loop drains servers itself and clears serveDone after, so a close
-		// seen here while the engine is current is an unexpected exit.
-		var serveDone <-chan struct{}
-		if active {
-			serveDone = l.serveDone
-		}
 		if active && s.replica != nil {
 			s.replica.mu.Lock()
 			expires := s.replica.deadline
@@ -306,8 +293,6 @@ func (s *Service) engineControl() {
 		case <-l.wake:
 		case drift = <-l.drift:
 		case <-deadline:
-		case <-serveDone:
-			s.serveExited()
 		}
 		if timer != nil {
 			timer.Stop()
@@ -346,7 +331,6 @@ func (s *Service) reconcileEngine(drift engineHandle) {
 	gate := s.ReplicaGate()
 	if retry || gate != l.gate {
 		l.failed = false
-		l.restarted = false
 		l.mu.Lock()
 		l.gate = gate
 		l.mu.Unlock()
@@ -366,7 +350,6 @@ func (s *Service) reconcileEngine(drift engineHandle) {
 			// The engine is closed first, so the lease outlives it.
 			s.haltReplica()
 		}
-		l.restartPending = false
 		l.mu.Lock()
 		l.feature.State, l.feature.Reason = stateOff, reason
 		l.mu.Unlock()
@@ -388,12 +371,7 @@ func (s *Service) reconcileEngine(drift engineHandle) {
 		l.mu.Unlock()
 		return
 	}
-	if l.restartPending {
-		if !s.restartReady() {
-			return
-		}
-		l.restartPending, l.restarted = false, true
-	} else if l.failed {
+	if l.failed {
 		return
 	}
 	if err := s.startEngine(values); err != nil {
@@ -413,60 +391,6 @@ func (s *Service) reconcileEngine(drift engineHandle) {
 		l.mu.Unlock()
 		s.cfg.Logger.WarnContext(s.ctx, "direct connections: engine start failed", "component", "directconn", "error", err)
 	}
-}
-
-// restartReady reports whether a settings read and, with Redis, a successful
-// lease renewal or acquisition have both completed since the unexpected exit.
-// Without Redis there is no lease, so the read alone is enough.
-func (s *Service) restartReady() bool {
-	l := s.lifecycle
-	l.mu.Lock()
-	read := l.reads > l.exitReads
-	l.mu.Unlock()
-	return read && (s.replica == nil || s.replica.leaseSuccesses() > l.exitLease)
-}
-
-// serveExited withdraws an engine whose HTTP/3 Serve returned while it was
-// current. One critical section detaches the engine, turns the feature off and
-// records both restart marks, with no blocking step before it, so a peer update
-// no longer reaches the failed engine and a lease operation that completes
-// during the publication counts as after the exit. Then it publishes, joins the
-// event worker, so no host write follows the removal of the API host entry,
-// removes that entry, and drains and closes the detached engine. The first exit
-// schedules one restart and starts a settings reread for it; a second exit
-// before any settings or gate change leaves the engine failed.
-func (s *Service) serveExited() {
-	l := s.lifecycle
-	l.peersMu.Lock()
-	l.mu.Lock()
-	e := l.current
-	l.current = nil
-	l.outside = nil
-	l.feature.State, l.feature.Reason = stateOff, reasonEngineStartFailed
-	l.pending = append(l.pending, l.feature)
-	l.exitReads = l.reads
-	if s.replica != nil {
-		l.exitLease = s.replica.leaseSuccesses()
-	}
-	l.mu.Unlock()
-	l.peersMu.Unlock()
-	s.publishEngineFeatures()
-	s.cfg.Logger.WarnContext(s.ctx, "direct connections: HTTP/3 serve exited; engine withdrawn", "component", "directconn", "restart", !l.restarted)
-	if l.restarted {
-		l.failed = true
-	} else {
-		l.restartPending = true
-		s.startAsyncReread()
-	}
-	if e == nil {
-		return
-	}
-	s.joinEngineEvents()
-	// Devices are not offered a host whose HTTP/3 server no longer serves.
-	if coord, _ := s.coordination(); coord != nil {
-		_ = s.deleteHost(coord, "host withdrawal")
-	}
-	s.closeEngine(e, reasonEngineStartFailed, nil)
 }
 
 // haltReplica stops the census and lease and releases the lease. A release
@@ -496,14 +420,14 @@ func (s *Service) engineStopReason(values settings, gate ReplicaGate) string {
 // errStaleStart is returned.
 func (s *Service) startEngine(values settings) error {
 	l := s.lifecycle
-	c, policy, _, err := buildEngineConfig(s.cfg, values)
+	c, _, err := buildEngineConfig(s.cfg, values)
 	if err != nil {
 		return err
 	}
-	// One fence per engine, bound to the grant it starts under: the HTTP/3
-	// packet path, the engine's discovery and the coordination writes close
-	// together. A grant that changes during construction is in its hold, so the
-	// stale check below closes the candidate.
+	// One fence per engine, bound to the grant it starts under: the engine's
+	// packet permit, which covers discovery and HTTP/3, and the coordination
+	// writes close together. A grant that changes during construction is in its
+	// hold, so the stale check below closes the candidate.
 	var fence *grantFence
 	if s.replica != nil {
 		grant, _ := s.replica.window()
@@ -526,6 +450,15 @@ func (s *Service) startEngine(values settings) error {
 		}
 		return err
 	}
+	// The HTTP/3 server registers before any peer is installed, so no device
+	// connects before it can answer.
+	var srv engineServer
+	if s.cfg.newServer != nil {
+		if srv, err = s.cfg.newServer(e); err != nil {
+			s.closeCandidate(e)
+			return fmt.Errorf("register direct HTTP/3: %w", err)
+		}
+	}
 	l.peersMu.Lock()
 	if coord != nil {
 		// The records and confirmations of an earlier engine describe its paths,
@@ -534,7 +467,7 @@ func (s *Service) startEngine(values settings) error {
 		// The cache may have changed since the last notification was handled.
 		entries := coord.directory.Devices()
 		paths.setDevices(entries)
-		l.peers = enginePeers(entries)
+		l.peers = enginePeers(entries, e.PublicKey())
 	}
 	err = e.SetPeers(l.peers)
 	l.mu.Lock()
@@ -545,13 +478,12 @@ func (s *Service) startEngine(values settings) error {
 	if !stale {
 		l.current = e
 		l.outside = outside
+		l.server = srv
 	}
 	l.mu.Unlock()
 	l.peersMu.Unlock()
 	if stale {
-		if cerr := e.Close(); cerr != nil {
-			s.cfg.Logger.WarnContext(s.ctx, "direct connections: engine close failed", "component", "directconn", "error", cerr)
-		}
+		s.closeCandidate(e)
 		return errStaleStart
 	}
 	if err != nil {
@@ -564,21 +496,6 @@ func (s *Service) startEngine(values settings) error {
 		// the previous holder's entries if that is still due, writes the entry and
 		// opens the gate.
 		s.publishHost(coord, e, host)
-	}
-	if s.cfg.newServer != nil {
-		l.server = s.cfg.newServer(e, policy)
-		if l.server != nil {
-			srv := l.server
-			done := make(chan struct{})
-			l.serveDone = done
-			conn := fenceFor(e.PacketConn(), fence)
-			go func() {
-				defer close(done)
-				if err := srv.Serve(conn); err != nil && !errors.Is(err, net.ErrClosed) && !errors.Is(err, http.ErrServerClosed) {
-					s.cfg.Logger.WarnContext(s.ctx, "direct connections: HTTP/3 serve stopped", "component", "directconn", "error", err)
-				}
-			}()
-		}
 	}
 	eventsCtx, cancel := context.WithCancel(s.ctx)
 	l.eventsCancel, l.eventsDone = cancel, make(chan struct{})
@@ -593,6 +510,13 @@ func (s *Service) startEngine(values settings) error {
 	l.pending = append(l.pending, l.feature)
 	l.mu.Unlock()
 	return nil
+}
+
+// closeCandidate closes an engine that was never published.
+func (s *Service) closeCandidate(e engineHandle) {
+	if err := e.Close(); err != nil {
+		s.cfg.Logger.WarnContext(s.ctx, "direct connections: engine close failed", "component", "directconn", "error", err)
+	}
 }
 
 // engineEvents is the sole reader of Changed for this engine. On each event it
@@ -623,22 +547,19 @@ func (s *Service) engineEvents(ctx context.Context, e engineHandle, host *hostPu
 		case <-ticker.C:
 			renew = true
 		}
-		// STUN endpoints and the endpoint list are read before the coordination
-		// check, so the row detail and the status's address list show them without
-		// coordination.
+		// The record is taken before the coordination check, so the row detail and
+		// the status's address list show the STUN endpoints and the endpoint list
+		// without coordination. Only with coordination are there leased peers to
+		// classify.
 		if host.outside != nil {
-			host.outside.setSTUN(e.STUNEndpoints())
+			host.outside.sample(e, coord != nil)
 			host.outside.setEndpoints(e)
 		}
 		if coord == nil {
 			continue
 		}
-		// With coordination there are leased peers to classify.
-		if host.outside != nil {
-			host.outside.sample(e, true)
-		}
 		if reg, ok := s.publishHost(coord, e, host); ok {
-			published = s.syncConfirmations(ctx, coord, host.fence, reg.Confirmations, published, renew)
+			published = s.syncConfirmations(ctx, coord, host.fence, s.directConfirmations(e, reg.Confirmations), published, renew)
 		}
 	}
 }
@@ -665,8 +586,12 @@ type hostPublication struct {
 // published and the dial gate stays shut. It returns the engine's registration
 // and whether confirmations may be published: the engine was still open to give
 // a registration and the removal is done. A store failure is classified but
-// does not hide the registration. The first host write that the store accepts
-// drops any remembered miss for the host's key and opens the dial gate. Once
+// does not hide the registration. A host write removes any device under the
+// host's key from the store, so this process then forgets that device, or a
+// remembered miss, and closes its stream; it does the same after a failure that
+// may hide an applied write. The first host write that the store accepts drops
+// the cached entry for the host's key, which an earlier engine of this process
+// may have left with another discovery key, and then opens the dial gate. Once
 // the engine's grant fence has closed it writes nothing and returns false.
 func (s *Service) publishHost(c *Coordination, e engineHandle, host *hostPublication) (protocol.Registration, bool) {
 	reg, err := e.Registration()
@@ -688,10 +613,39 @@ func (s *Service) publishHost(c *Coordination, e engineHandle, host *hostPublica
 	defer cancel()
 	err = c.putHost(ctx, reg)
 	s.storeResult(ctx, "host entry", err)
+	if !errors.Is(err, errNotLeaseHolder) && c.directory.InvalidateNonHost(reg.NodeKey) {
+		if r := c.region.peek(); r != nil {
+			r.Disconnect(reg.NodeKey)
+		}
+	}
 	if err == nil {
 		host.gate.release(func() { c.directory.Invalidate(reg.NodeKey) })
 	}
 	return reg, true
+}
+
+// directConfirmations returns a confirmation for every installed peer whose
+// direct path is live. registered is the engine registration's list, which
+// carries at most protocol.MaxConfirmations of them, the first by peer key,
+// because that is the wire limit of a device's own registration, and the server
+// writes straight to the store. A shorter list is complete. At the limit it may
+// have dropped some, so this reads each installed peer's path instead.
+func (s *Service) directConfirmations(e engineHandle, registered []protocol.Confirmation) []protocol.Confirmation {
+	if len(registered) < protocol.MaxConfirmations {
+		return registered
+	}
+	l := s.lifecycle
+	l.peersMu.Lock()
+	// The list is replaced, never changed in place.
+	peers := l.peers
+	l.peersMu.Unlock()
+	all := make([]protocol.Confirmation, 0, len(peers))
+	for _, p := range peers {
+		if st := e.Path(p.NodeKey); st.Class == engine.PathDirect {
+			all = append(all, protocol.Confirmation{Peer: p.NodeKey, DiscoKey: p.DiscoKey, Endpoint: st.Endpoint})
+		}
+	}
+	return all
 }
 
 // syncConfirmations publishes the engine's confirmations: a changed or new one
@@ -820,7 +774,7 @@ func (s *Service) stopEngine(reason string, shutdownCtx context.Context) {
 // teardownEngine ends a detached engine: it joins the event worker, then
 // closeEngine drains, closes and, on shutdown, releases the lease. On a stop the
 // lease forces, the lease may already have passed to another process: the packet
-// fence has cut the engine off by then, and the drain closes connections at once.
+// fence has cut the engine off by then, and closeEngine skips the drain.
 // A nil engine with no shutdown context has nothing to end.
 func (s *Service) teardownEngine(e engineHandle, reason string, shutdownCtx context.Context) {
 	if e == nil && shutdownCtx == nil {
@@ -857,7 +811,12 @@ func (s *Service) joinEngineEvents() {
 func (s *Service) closeEngine(e engineHandle, reason string, shutdownCtx context.Context) {
 	l := s.lifecycle
 	if l.server != nil {
-		s.drainServer(shutdownCtx)
+		// A stop the lease forces skips the drain: closing the engine below
+		// closes every connection at once.
+		if !l.graceless {
+			s.drainServer(shutdownCtx)
+		}
+		l.server = nil
 	}
 	if shutdownCtx != nil {
 		s.beginStop()
@@ -898,26 +857,20 @@ func (s *Service) closeEngine(e engineHandle, reason string, shutdownCtx context
 	l.mu.Unlock()
 }
 
-// drainServer shuts the HTTP/3 server down and joins its Serve goroutine. A nil
-// shutdownCtx uses a checkTimeout bound and leaves failures to the log. When
-// shutdownCtx has a deadline, open streams may run until drainReserve before it;
-// the server then closes them, so the steps after the drain keep that time.
+// drainServer shuts the HTTP/3 server down. A nil shutdownCtx uses a
+// checkTimeout bound and leaves failures to the log. When shutdownCtx has a
+// deadline, open streams may run until drainReserve before it; the server then
+// closes them, so the steps after the drain keep that time.
 func (s *Service) drainServer(shutdownCtx context.Context) {
 	l := s.lifecycle
 	ctx := shutdownCtx
 	cancel := func() {}
-	switch {
-	case ctx != nil:
-		if deadline, ok := ctx.Deadline(); ok {
-			ctx, cancel = context.WithDeadline(ctx, deadline.Add(-drainReserve))
-		}
-	case l.graceless:
-		// An ended context makes the server close every connection now.
-		ctx, cancel = context.WithCancel(context.Background())
-		cancel()
-	default:
+	if ctx == nil {
 		ctx, cancel = context.WithTimeout(context.Background(), checkTimeout)
+	} else if deadline, ok := ctx.Deadline(); ok {
+		ctx, cancel = context.WithDeadline(ctx, deadline.Add(-drainReserve))
 	}
+	defer cancel()
 	switch err := l.server.Shutdown(ctx); {
 	case err == nil:
 	case shutdownCtx != nil && shutdownCtx.Err() == nil && errors.Is(err, context.DeadlineExceeded):
@@ -930,10 +883,6 @@ func (s *Service) drainServer(shutdownCtx context.Context) {
 		}
 		s.cfg.Logger.WarnContext(ctx, "direct connections: HTTP/3 shutdown failed", "component", "directconn", "error", err)
 	}
-	cancel()
-	<-l.serveDone
-	l.serveDone = nil
-	l.server = nil
 }
 
 // cancelService cancels the service context under mu. Registration in
@@ -943,24 +892,6 @@ func (s *Service) cancelService() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.cancel()
-}
-
-// startAsyncReread starts a background settings reread that Shutdown joins:
-// the slot is claimed under the lock cancelService takes, so no reread starts
-// once shutdown has begun. It starts nothing while a reread runs.
-func (s *Service) startAsyncReread() {
-	s.mu.Lock()
-	if s.rereading || s.ctx.Err() != nil {
-		s.mu.Unlock()
-		return
-	}
-	s.rereading = true
-	s.checkWorkers.Add(1)
-	s.mu.Unlock()
-	go func() {
-		defer s.checkWorkers.Done()
-		s.rereadSettings()
-	}()
 }
 
 // Publish outside the lifecycle lock, matching Status's service-to-lifecycle

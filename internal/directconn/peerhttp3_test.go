@@ -3,7 +3,6 @@ package directconn
 import (
 	"context"
 	"crypto/rand"
-	"errors"
 	"net/http"
 	"net/netip"
 	"sync/atomic"
@@ -19,13 +18,15 @@ import (
 	"github.com/Silo-Server/silo-server/internal/netaccess"
 )
 
-func newPeerHTTP3TestEngine(t *testing.T) *engine.Engine {
+// newPeerHTTP3TestEngine starts an engine on loopback; a nil serve gives one
+// that only dials.
+func newPeerHTTP3TestEngine(t *testing.T, serve *engine.ServeConfig) *engine.Engine {
 	t.Helper()
 	var seed [32]byte
 	if _, err := rand.Read(seed[:]); err != nil {
 		t.Fatal(err)
 	}
-	e, err := engine.New(t.Context(), engine.Config{PrivateKey: engine.NodePrivateFromBytes(seed), StaticNetwork: true})
+	e, err := engine.New(t.Context(), engine.Config{PrivateKey: engine.NodePrivateFromBytes(seed), StaticNetwork: true, Serve: serve})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +44,7 @@ func peerHTTP3TestPeer(e *engine.Engine) engine.Peer {
 
 func peerHTTP3TestTransport(t *testing.T, client, server *engine.Engine, pin string) *peerhttp3.Transport {
 	t.Helper()
-	tr := &peerhttp3.Transport{Engine: client, Policy: peerhttp3.DefaultClientPolicy(), Resolve: func(host string) (protocol.NodeKey, string, bool) {
+	tr := &peerhttp3.Transport{Engine: client, Policy: engine.DefaultDialPolicy(), Resolve: func(host string) (protocol.NodeKey, string, bool) {
 		return server.PublicKey(), pin, host == "peer.invalid"
 	}}
 	t.Cleanup(func() {
@@ -110,12 +111,13 @@ func peerHTTP3Get(t *testing.T, ctx context.Context, tr *peerhttp3.Transport, pa
 }
 
 func TestPeerHTTP3RequestReachesHandler(t *testing.T) {
-	server, client := newPeerHTTP3TestEngine(t), newPeerHTTP3TestEngine(t)
-	ctx := pairPeerHTTP3TestEngines(t, server, client)
 	identity, err := lantls.New([]byte("01234567890123456789012345678901"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	server := newPeerHTTP3TestEngine(t, &engine.ServeConfig{TLS: identity.HTTP3Config(), Policy: acceptPolicy("both")})
+	client := newPeerHTTP3TestEngine(t, nil)
+	ctx := pairPeerHTTP3TestEngines(t, server, client)
 	var calls atomic.Int32
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -135,14 +137,12 @@ func TestPeerHTTP3RequestReachesHandler(t *testing.T) {
 	lookup := func(_ context.Context, k protocol.NodeKey) (coordserver.PeerEntry, bool) {
 		return coordserver.PeerEntry{NodeKey: k, Ref: deviceRef(1, "client"), Policy: []byte(`{"connection_path":"automatic"}`)}, k == client.PublicKey()
 	}
-	srv := newHTTP3Server(server, identity.HTTP3Config(), peerhttp3.DefaultServerPolicy(), lookup, nil, nil, handler)
-	done := make(chan error, 1)
-	go func() { done <- srv.Serve(server.PacketConn()) }()
+	srv, err := newHTTP3Server(server, lookup, nil, nil, handler)
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() {
 		if err := srv.Close(); err != nil {
-			t.Error(err)
-		}
-		if err := <-done; err != nil && !errors.Is(err, http.ErrServerClosed) {
 			t.Error(err)
 		}
 	})
@@ -158,7 +158,7 @@ func TestPeerHTTP3RequestReachesHandler(t *testing.T) {
 
 func assertPeerHTTP3NonPeerRefused(t *testing.T, server *engine.Engine, pin string, calls *atomic.Int32) {
 	t.Helper()
-	stranger := newPeerHTTP3TestEngine(t)
+	stranger := newPeerHTTP3TestEngine(t, nil)
 	if err := stranger.SetPeers([]engine.Peer{peerHTTP3TestPeer(server)}); err != nil {
 		t.Fatal(err)
 	}

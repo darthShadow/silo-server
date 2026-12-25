@@ -55,6 +55,7 @@ type DirectConnectionsCapability struct {
 	Capability
 	ProtocolRevision string                  `json:"protocol_revision" doc:"Opaque revision of the direct protocol between a client engine and the server. Compare it for exact equality with each revision the client supports; a client that does not know it does not enroll" example:"1"`
 	CoordinationURL  string                  `json:"coordination_url" format:"uri-reference" doc:"Base URL of the coordination operations. A value that starts with / is appended to the saved base URL, keeping its path; an absolute https URL is used as is" example:"/api/v2/direct-connections"`
+	SpeedTestURL     string                  `json:"speed_test_url,omitempty" format:"uri-reference" doc:"Base URL of the speed check of the regular path, whose ping and down operations take the enrollment ticket. A value that starts with / is appended to the saved base URL. Absent when the capability is disabled" example:"/api/v2/direct-connections/speed-test"`
 	TLSPin           string                  `json:"tls_pin" doc:"Base64 SHA-256 of the SubjectPublicKeyInfo the direct path and the local route present. It authenticates those two only, never coordination_url"`
 	STUNServers      []string                `json:"stun_servers" doc:"STUN servers as host:port"`
 	ACKDecimation    *bool                   `json:"ack_decimation,omitempty" doc:"true asks the client, which receives the media, to send fewer QUIC ACKs for application data on its direct connections to this server; false asks for the standard RFC 9000 rate. A local receiver setting that nothing negotiates; a client whose QUIC stack cannot change its ACK rate ignores it. Absent: keep the client default"`
@@ -100,7 +101,7 @@ func registerDirectConnectionsCoordination(reg *Registry) {
 	Register(reg, withOrigins(Operation{Operation: capability, Class: ClassProfileScoped, ServiceBacked: true}, grantedCapability), reg.getDirectConnectionsCapability)
 
 	enroll := humaOp(http.MethodPost, Prefix+"/direct-connections/enrollment", "enrollDirectConnectionDevice", "direct-connections", "Enroll the calling device's engine, or renew its enrollment, and return the ticket for the coordination operations. Needs a login session; an API key or a View as user session is refused.")
-	enroll.Description = "Enrolling the same device again with the same node key renews the lease. A new node key replaces the entry and ends the old ticket. 409 direct_device_limit means the account holds the most devices it may; show the limit. 409 direct_node_key_conflict means another device holds the node key; make a new key and enroll again. 409 capability_disabled means an administrator turned direct connections off."
+	enroll.Description = "Enrolling the same device again with the same node key renews the lease. A new node key replaces the entry and ends the old ticket. 409 direct_device_limit means the account holds the most devices it may; show the limit. 409 direct_node_key_conflict means the node key is already in use; make a new key and enroll again. 409 capability_disabled means an administrator turned direct connections off."
 	enroll.Errors = append(enroll.Errors, http.StatusConflict)
 	// A session another app's key opened cannot name its device
 	// (stripDeclaredDevice), so enrollment, which is keyed by device, stays with
@@ -129,6 +130,7 @@ func (reg *Registry) getDirectConnectionsCapability(ctx context.Context, _ *Capa
 	doc.ProtocolRevision, doc.CoordinationURL, doc.TLSPin = value.ProtocolRevision, directCoordinationURL, value.TLSPin
 	doc.ACKDecimation, doc.ReceiveWindowMiB = new(value.ACKDecimation), new(value.ReceiveWindowMiB)
 	if value.Enabled {
+		doc.SpeedTestURL = directSpeedTestBase
 		doc.STUNServers = append(doc.STUNServers, value.STUNServers...)
 		state := "unavailable"
 		switch {
@@ -206,7 +208,7 @@ func directCoordinationProblem(err error) *Problem {
 	case errors.Is(err, server.ErrDeviceLimit):
 		return NewProblem(TypeDirectDeviceLimit, "This account has reached the limit of devices that can use direct connections; remove one first.")
 	case errors.Is(err, server.ErrNodeKeyConflict):
-		return NewProblem(TypeDirectNodeKeyConflict, "Another device holds this node key; make a new one and enroll again.")
+		return NewProblem(TypeDirectNodeKeyConflict, "This node key is already in use; make a new one and enroll again.")
 	case errors.Is(err, server.ErrUnavailable):
 		return NewProblem(TypeDependencyUnavailable, "The direct-connection store is unavailable; try again shortly.").WithRetryAfter(directRetryAfterSeconds)
 	case errors.Is(err, directconn.ErrSessionEnded):

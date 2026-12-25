@@ -3,16 +3,17 @@ package directconn
 import (
 	"context"
 	"errors"
-	"net/netip"
 	"testing"
 	"time"
 
 	"github.com/darthShadow/shunpike/coordination/protocol"
 	"github.com/darthShadow/shunpike/coordination/server"
+	"github.com/darthShadow/shunpike/coordination/server/storetest"
 )
 
-// The memory store passes the conditional operations' suite.
+// The memory store passes shunpike's store suite and the SwapDevicePolicy cases.
 func TestMemoryStoreConformance(t *testing.T) {
+	storetest.Run(t, func(*testing.T) server.Store { return newMemoryStore() })
 	runConditionalStoreConformance(t, func(*testing.T) CoordinationStore { return newMemoryStore() }, memoryConditionalHooks)
 }
 
@@ -60,47 +61,6 @@ var redisConditionalHooks = conditionalHooks{
 	},
 }
 
-// runConditionalStoreConformance checks SwapDevicePolicy and DeleteDeviceIf on a
-// fresh store per case: each acts only on a live entry that holds the named node
-// key and policy, and otherwise leaves the store unchanged. It also checks that
-// PutDeviceReplacing names the key it replaced.
-func runConditionalStoreConformance(t *testing.T, newStore func(*testing.T) CoordinationStore, hooks conditionalHooks) {
-	t.Helper()
-	runPutDeviceReplacingConformance(t, newStore)
-	runSwapDevicePolicyConformance(t, newStore, hooks)
-	runDeleteDeviceIfConformance(t, newStore, hooks)
-}
-
-// PutDeviceReplacing returns the node key the write replaced, and the zero key
-// when the device had no entry or kept its key.
-func runPutDeviceReplacingConformance(t *testing.T, newStore func(*testing.T) CoordinationStore) {
-	t.Helper()
-	t.Run("put names the key it replaced", func(t *testing.T) {
-		ctx := context.Background()
-		store := newStore(t)
-		put := func(key byte) protocol.NodeKey {
-			t.Helper()
-			replaced, err := store.PutDeviceReplacing(ctx, labDevice("1", "tv", key), nil, 32, labNow)
-			if err != nil {
-				t.Fatalf("PutDeviceReplacing(key %d): %v", key, err)
-			}
-			return replaced
-		}
-		if got := put(1); !got.IsZero() {
-			t.Fatalf("first write replaced %v, want no key", got)
-		}
-		if got := put(1); !got.IsZero() {
-			t.Fatalf("renewal with the same key replaced %v, want no key", got)
-		}
-		if got, want := put(2), (protocol.NodeKey{1}); got != want {
-			t.Fatalf("write of a new key replaced %v, want %v", got, want)
-		}
-		if got, want := put(3), (protocol.NodeKey{2}); got != want {
-			t.Fatalf("second write of a new key replaced %v, want %v", got, want)
-		}
-	})
-}
-
 // policyAfterRefusal returns the policy of d's stored entry after a refused
 // call. A lapsed Redis entry is no longer live, so it is read raw.
 func policyAfterRefusal(t *testing.T, store CoordinationStore, hooks conditionalHooks, d server.Device, lapsed bool) string {
@@ -120,20 +80,16 @@ var (
 )
 
 // enrolledConditionalStore returns a fresh store holding one entry with a
-// registration and a confirmation.
+// registration.
 func enrolledConditionalStore(t *testing.T, newStore func(*testing.T) CoordinationStore) (CoordinationStore, server.Device) {
 	t.Helper()
 	ctx := context.Background()
 	store := newStore(t)
 	d := labDevice("1", "tv", 1)
-	if _, err := store.PutDevice(ctx, d, 32, labNow); err != nil {
+	if _, err := store.PutDeviceReplacing(ctx, d, nil, 32, labNow); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.PutRegistration(ctx, d.Ref, labRegistration(d), labNow.Add(time.Minute), labNow); err != nil {
-		t.Fatal(err)
-	}
-	conf := protocol.Confirmation{Peer: d.NodeKey, DiscoKey: protocol.DiscoKey{1}, Endpoint: netip.MustParseAddrPort("192.0.2.1:1234")}
-	if err := store.PutConfirmation(ctx, "api", d.Ref, &conf, labNow.Add(time.Minute), labNow); err != nil {
 		t.Fatal(err)
 	}
 	return store, d
@@ -149,7 +105,10 @@ func storedPolicy(t *testing.T, store CoordinationStore, d server.Device) string
 	return string(got.Policy)
 }
 
-func runSwapDevicePolicyConformance(t *testing.T, newStore func(*testing.T) CoordinationStore, hooks conditionalHooks) {
+// runConditionalStoreConformance checks SwapDevicePolicy on a fresh store per
+// case: it writes only a live entry that holds the named node key and policy,
+// and otherwise leaves the store unchanged.
+func runConditionalStoreConformance(t *testing.T, newStore func(*testing.T) CoordinationStore, hooks conditionalHooks) {
 	t.Helper()
 	ctx := context.Background()
 	enrolled := func(t *testing.T) (CoordinationStore, server.Device) {
@@ -216,62 +175,4 @@ func runSwapDevicePolicyConformance(t *testing.T, newStore func(*testing.T) Coor
 			t.Fatalf("entry after a swap on nothing: %v, want not found", err)
 		}
 	})
-
-}
-
-func runDeleteDeviceIfConformance(t *testing.T, newStore func(*testing.T) CoordinationStore, hooks conditionalHooks) {
-	t.Helper()
-	ctx := context.Background()
-	enrolled := func(t *testing.T) (CoordinationStore, server.Device) {
-		t.Helper()
-		return enrolledConditionalStore(t, newStore)
-	}
-	t.Run("delete removes a matching entry with its indices", func(t *testing.T) {
-		store, d := enrolled(t)
-		removed, err := store.DeleteDeviceIf(ctx, d.Ref, d.NodeKey, d.Policy, labNow)
-		if err != nil || !removed {
-			t.Fatalf("delete = %t, %v; want a removal", removed, err)
-		}
-		if _, err := store.Device(ctx, d.Ref, labNow); !errors.Is(err, server.ErrNotFound) {
-			t.Fatalf("entry after delete: %v, want not found", err)
-		}
-		if _, err := store.DeviceByNodeKey(ctx, d.NodeKey, labNow); !errors.Is(err, server.ErrNotFound) {
-			t.Fatalf("node key after delete: %v, want not found", err)
-		}
-		if list, err := store.ListDevices(ctx, d.Ref.Account, labNow); err != nil || len(list) != 0 {
-			t.Fatalf("account after delete: %d entries, %v; want none", len(list), err)
-		}
-		if confs, err := store.Confirmations(ctx, d.Ref, labNow); err != nil || len(confs) != 0 {
-			t.Fatalf("confirmations after delete: %d, %v; want none", len(confs), err)
-		}
-		// The key index is gone, so another device may enroll the key.
-		if _, err := store.PutDevice(ctx, labDevice("1", "phone", 1), 32, labNow); err != nil {
-			t.Fatalf("enroll the freed key on another device: %v", err)
-		}
-	})
-	for _, tc := range []struct {
-		name   string
-		key    protocol.NodeKey
-		policy string
-		lapsed bool
-	}{
-		{"delete leaves an entry with another key", conditionalOtherKey, "direct", false},
-		{"delete leaves an entry with another policy", protocol.NodeKey{1}, "audited", false},
-		{"delete leaves a lapsed entry alone", protocol.NodeKey{1}, "direct", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			store, d := enrolled(t)
-			now := labNow
-			if tc.lapsed {
-				now = hooks.lapse(t, store, d)
-			}
-			removed, err := store.DeleteDeviceIf(ctx, d.Ref, tc.key, []byte(tc.policy), now)
-			if err != nil || removed {
-				t.Fatalf("delete = %t, %v; want no removal", removed, err)
-			}
-			if got := policyAfterRefusal(t, store, hooks, d, tc.lapsed); got != "direct" {
-				t.Fatalf("policy after a refused delete = %q, want the entry unchanged", got)
-			}
-		})
-	}
 }

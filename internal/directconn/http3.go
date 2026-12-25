@@ -2,7 +2,6 @@ package directconn
 
 import (
 	"context"
-	"crypto/tls"
 	"net/http"
 	"time"
 
@@ -10,15 +9,14 @@ import (
 	"github.com/darthShadow/shunpike/coordination/server"
 	"github.com/darthShadow/shunpike/engine"
 	"github.com/darthShadow/shunpike/engine/peerhttp3"
-	"github.com/quic-go/quic-go/http3"
 )
 
-// NewHTTP3Server builds a fresh peerhttp3 server for e with the deployment's HTTP/3
-// TLS identity and policy. Requests carry the admitted peer's observed endpoint,
-// its device and policy from the peer cache, and the direct path; a missing
-// piece of direct evidence returns 421, after the wait in awaitPeerPath. The
-// caller serves e.PacketConn() and shuts down the server before closing e.
-func (s *Service) NewHTTP3Server(e *engine.Engine, tlsConfig *tls.Config, policy peerhttp3.Policy, handler http.Handler) *http3.Server {
+// NewHTTP3Server registers a fresh peerhttp3 server on e, which serves at once.
+// Requests carry the admitted peer's observed endpoint, its device and policy
+// from the peer cache, and the direct path; a missing piece of direct evidence
+// returns 421, after the wait in awaitPeerPath. The caller shuts down the server
+// before closing e.
+func (s *Service) NewHTTP3Server(e *engine.Engine, handler http.Handler) (*peerhttp3.Server, error) {
 	coord, paths := s.coordination()
 	lookup := func(context.Context, protocol.NodeKey) (server.PeerEntry, bool) { return server.PeerEntry{}, false }
 	var observe func(protocol.NodeKey, engine.PathStatus) pathRecord
@@ -29,21 +27,21 @@ func (s *Service) NewHTTP3Server(e *engine.Engine, tlsConfig *tls.Config, policy
 			return s.awaitPeerPath(ctx, e, e.DiscoKey(), coord.directory.Lookup, peer, status)
 		}
 	}
-	return newHTTP3Server(e, tlsConfig, policy, lookup, observe, await, handler)
+	return newHTTP3Server(e, lookup, observe, await, handler)
 }
 
 // newHTTP3Server serves handler behind wrapDirect. observe, when set, sees each
 // request's path status so the path record stays current. await, when set, is
 // asked for the path of a request whose peer has no direct path yet.
-func newHTTP3Server(e *engine.Engine, tlsConfig *tls.Config, policy peerhttp3.Policy, lookup func(context.Context, protocol.NodeKey) (server.PeerEntry, bool), observe func(protocol.NodeKey, engine.PathStatus) pathRecord, await func(context.Context, protocol.NodeKey, engine.PathStatus) engine.PathStatus, handler http.Handler) *http3.Server {
+func newHTTP3Server(e *engine.Engine, lookup func(context.Context, protocol.NodeKey) (server.PeerEntry, bool), observe func(protocol.NodeKey, engine.PathStatus) pathRecord, await func(context.Context, protocol.NodeKey, engine.PathStatus) engine.PathStatus, handler http.Handler) (*peerhttp3.Server, error) {
 	source := func(ctx context.Context) observedPeer {
-		peer, ok := peerhttp3.PeerFromContext(ctx)
+		conn, ok := peerhttp3.ConnFromContext(ctx)
 		if !ok {
 			return observedPeer{}
 		}
-		return observePeer(ctx, e, peer, observe, await)
+		return observePeer(ctx, e, conn.Peer(), observe, await)
 	}
-	return peerhttp3.NewServer(e, tlsConfig, policy, wrapDirect(CapabilityHostID, source, lookup, handler))
+	return peerhttp3.NewServer(e, peerhttp3.H3(), wrapDirect(CapabilityHostID, source, lookup, handler))
 }
 
 // peerEngine is the part of an engine observePeer reads.

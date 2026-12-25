@@ -21,8 +21,8 @@ import (
 
 const (
 	redisKeyPrefix = "silo:direct:"
-	// storeAttempts bounds the read-then-script loop of PutDevice and
-	// DeleteDevice when the stored node key changes between the two steps.
+	// storeAttempts bounds the read-then-script loops of PutDeviceReplacing and
+	// PutHost when what they read changes between the two steps.
 	storeAttempts = 3
 	// confIndexBatch is how many confirmation keys one DeleteHost script call
 	// removes.
@@ -51,8 +51,9 @@ local clock = redis.call('TIME')
 local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
 `
 
-// putDeviceScript enrolls or renews one device.
-// KEYS: dev, nk_new, acct, nk_old, reg.
+// putDeviceScript enrolls or renews one device. A node key that a live host
+// holds is refused with nothing written; a host is live while its key exists.
+// KEYS: dev, nk_new, acct, nk_old, reg, then one host key per host label.
 // ARGV: expected_old_key, uid:did, node_key, policy, lifetime_ms, max, revision,
 // replacing_policy.
 // A write that replaces another key stores replacing_policy, when it is not
@@ -71,6 +72,10 @@ if ARGV[7] ~= '' and redis.call('HGET', KEYS[1], 'rev') == ARGV[7] then
 end
 local old = redis.call('HGET', KEYS[1], 'node_key') or ''
 if old ~= ARGV[1] then return 'RETRY' end
+for i = 6, #KEYS do
+  local host = redis.call('GET', KEYS[i])
+  if host and cjson.decode(host).node_key == 'nodekey:' .. ARGV[3] then return 'CONFLICT' end
+end
 redis.call('ZREMRANGEBYSCORE', KEYS[3], '-inf', now)
 local owner = redis.call('GET', KEYS[2])
 if owner and owner ~= ARGV[2] then return 'CONFLICT' end
@@ -104,18 +109,50 @@ if replaced then return 'REPLACED' end
 return 'OK'
 `)
 
-// withdrawDeviceScript removes one device and its indices.
-// KEYS: dev, nk, acct, reg, then one confirmation key per host label.
-// ARGV: expected_key, did.
-// The account's other members stay in acct.
-var withdrawDeviceScript = redis.NewScript(`
-local cur = redis.call('HGET', KEYS[1], 'node_key') or ''
-if cur ~= ARGV[1] then return 'RETRY' end
-redis.call('DEL', KEYS[1], KEYS[2], KEYS[4])
-for i = 5, #KEYS do
-  redis.call('DEL', KEYS[i])
+// putHostScript stores a host entry while the engine lease holds the fence, and
+// in the same step removes whatever else holds its node key: the enrollment that
+// owns the key, with its indices, registration and confirmations, and every
+// other label's host entry, with its confirmations. It writes nothing and
+// returns RETRY when the key's owner is not the one the caller read, or a
+// replaced label's index lists a confirmation key that KEYS does not.
+// KEYS: lease, host, nk; a host key and a confidx key per other label; when the
+// key has an owner, its acct, then its dev, reg and one confirmation key per
+// label; then the confirmation keys that the replaced labels' indexes list.
+// ARGV: fence, value, ttl_ms, node_key, owner ("" for none), did, the number of
+// other labels, the number of the owner's keys after acct.
+var putHostScript = redis.NewScript(redisNowLua + `
+if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 'FENCED' end
+if (redis.call('GET', KEYS[3]) or '') ~= ARGV[5] then return 'RETRY' end
+local acct = 4 + 2 * tonumber(ARGV[7])
+local first = acct
+if ARGV[5] ~= '' then first = acct + 1 end
+local members = first + tonumber(ARGV[8])
+local declared = {}
+for i = members, #KEYS do declared[KEYS[i]] = true end
+local drop = {}
+for i = 4, acct - 1, 2 do
+  local host = redis.call('GET', KEYS[i])
+  if host and cjson.decode(host).node_key == 'nodekey:' .. ARGV[4] then
+    for _, member in ipairs(redis.call('ZRANGE', KEYS[i + 1], 0, -1)) do
+      if not declared[member] then return 'RETRY' end
+      drop[#drop + 1] = member
+    end
+    drop[#drop + 1] = KEYS[i]
+    drop[#drop + 1] = KEYS[i + 1]
+  end
 end
-redis.call('ZREM', KEYS[3], ARGV[2])
+for _, key in ipairs(drop) do
+  redis.call('DEL', key)
+end
+if ARGV[5] ~= '' then
+  redis.call('ZREMRANGEBYSCORE', KEYS[acct], '-inf', now)
+  redis.call('ZREM', KEYS[acct], ARGV[6])
+  redis.call('DEL', KEYS[3])
+  for i = first, members - 1 do
+    redis.call('DEL', KEYS[i])
+  end
+end
+redis.call('SET', KEYS[2], ARGV[2], 'PX', ARGV[3])
 return 'OK'
 `)
 
@@ -132,7 +169,8 @@ return 'OK'
 `)
 
 // deleteDeviceIfScript removes a lease that is live at Redis time and holds the
-// expected node key and policy, with its indices.
+// expected node key and policy, with its indices. The account's other members
+// stay in acct.
 // KEYS: dev, nk, acct, reg, then one confirmation key per host label.
 // ARGV: node_key, policy, did.
 var deleteDeviceIfScript = redis.NewScript(redisNowLua + `
@@ -162,19 +200,6 @@ if presence <= 0 then
 else
   local value = '{"presence_end_ms":' .. (now + presence) .. ',"registration":' .. ARGV[2] .. '}'
   redis.call('SET', KEYS[2], value, 'PX', presence)
-end
-return 'OK'
-`)
-
-// fencedSetScript writes or deletes one key while the engine lease holds the
-// fence. KEYS: lease, key. ARGV: fence, value, ttl_ms; a ttl of 0 or less
-// deletes the key.
-var fencedSetScript = redis.NewScript(`
-if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 'FENCED' end
-if tonumber(ARGV[3]) <= 0 then
-  redis.call('DEL', KEYS[2])
-else
-  redis.call('SET', KEYS[2], ARGV[2], 'PX', ARGV[3])
 end
 return 'OK'
 `)
@@ -253,14 +278,20 @@ type storedConfirmation struct {
 // surfaces as server.ErrUnavailable.
 //
 // Redis time decides device leases and registration presence, so every replica
-// agrees on which enrollments are live whatever its own clock reads. A method
+// agrees on which enrollments are live whatever its own clock reads. The two
+// writes that contest a node key, PutDeviceReplacing and PutHost, judge a host
+// live while its key exists. A method
 // uses its now argument, the caller's clock reading, only to turn each deadline
 // it is given into a lifetime from now, and returns each deadline it reads as
 // that now plus the time left at Redis time. This is not server.Store's
 // "Expiry at now is absent": an entry is absent once Redis time reaches its
-// deadline, whatever the caller's now. Host entries and confirmations stay on
-// the caller's clock, because the engine lease holder is their one writer and
-// reader; the confirmation index is on Redis time (putConfirmationScript).
+// deadline, whatever the caller's now. Reads of hosts and confirmations compare
+// their stored deadlines with the caller's clock, because the engine lease
+// holder is their one writer; the confirmation index is on Redis time
+// (putConfirmationScript).
+//
+// A live host outranks every device: PutDeviceReplacing refuses its key, and
+// PutHost removes the enrollment that holds it.
 //
 // PutHost, PutConfirmation and DeleteHost write only while the engine lease
 // (engineLeaseKey) holds the store's fence, and otherwise return
@@ -357,6 +388,14 @@ func (s *redisStore) checkLabel(label string) error {
 	return nil
 }
 
+func (s *redisStore) hostKeys() []string {
+	keys := make([]string, len(s.labels))
+	for i, label := range s.labels {
+		keys[i] = hostKey(label)
+	}
+	return keys
+}
+
 func (s *redisStore) confKeys(ref server.DeviceRef) []string {
 	keys := make([]string, len(s.labels))
 	for i, label := range s.labels {
@@ -377,63 +416,52 @@ func (s *redisStore) storedNodeKey(ctx context.Context, ref server.DeviceRef) (s
 	return got, nil
 }
 
-func (s *redisStore) PutDevice(ctx context.Context, d server.Device, maxPerAccount int, now time.Time) (bool, error) {
-	_, replaced, err := s.putDevice(ctx, d, nil, maxPerAccount, now)
-	return replaced, err
-}
-
-// PutDeviceReplacing returns the node key the script itself replaced: the script
-// writes only while the stored key is still the one read before it, so that key
-// is the one the write removed.
+// PutDeviceReplacing runs the put script and returns the node key the script
+// replaced, or the zero key: the script writes only while the stored key is still
+// the one read before it, so that key is the one the write removed. The stored
+// key is decoded before the script runs, so nothing can fail after the write. The
+// policy's revision names the write to the script, so a replay of an applied
+// write by the Redis client reports the replacement again and not a renewal of
+// the key it installed.
 func (s *redisStore) PutDeviceReplacing(ctx context.Context, d server.Device, replacing []byte, maxPerAccount int, now time.Time) (protocol.NodeKey, error) {
-	old, _, err := s.putDevice(ctx, d, replacing, maxPerAccount, now)
-	return old, err
-}
-
-// putDevice runs the put script and reports whether it replaced the device's
-// node key and, if so, which key. The stored key is decoded before the script
-// runs, so nothing can fail after the write. The policy's revision names the
-// write to the script, so a replay of an applied write by the Redis client
-// reports the replacement again and not a renewal of the key it installed.
-func (s *redisStore) putDevice(ctx context.Context, d server.Device, replacing []byte, maxPerAccount int, now time.Time) (protocol.NodeKey, bool, error) {
 	nkNew := nkKey(d.NodeKey)
 	for range storeAttempts {
 		old, err := s.storedNodeKey(ctx, d.Ref)
 		if err != nil {
-			return protocol.NodeKey{}, false, err
+			return protocol.NodeKey{}, err
 		}
 		var oldKey protocol.NodeKey
 		nkOld := nkNew
 		if old != "" {
 			raw, err := hex.DecodeString(old)
 			if err != nil || len(raw) != len(oldKey) {
-				return protocol.NodeKey{}, false, malformed("device node key")
+				return protocol.NodeKey{}, malformed("device node key")
 			}
 			copy(oldKey[:], raw)
 			nkOld = nkKeyHex(old)
 		}
-		keys := []string{devKey(d.Ref), nkNew, acctKey(d.Ref.Account), nkOld, regKey(d.Ref)}
+		keys := append([]string{devKey(d.Ref), nkNew, acctKey(d.Ref.Account), nkOld, regKey(d.Ref)}, s.hostKeys()...)
 		res, err := putDeviceScript.Run(ctx, s.client, keys,
 			old, ownerValue(d.Ref), hex.EncodeToString(d.NodeKey[:]), string(d.Policy),
 			d.LeaseExpires.Sub(now).Milliseconds(), maxPerAccount, policyRevision(d.Policy), string(replacing)).Text()
 		if err != nil {
-			return protocol.NodeKey{}, false, unavailable("put device", err)
+			return protocol.NodeKey{}, unavailable("put device", err)
 		}
 		switch res {
 		case scriptOK:
-			return protocol.NodeKey{}, false, nil
+			return protocol.NodeKey{}, nil
 		case scriptReplaced:
-			return oldKey, true, nil
+			return oldKey, nil
 		case scriptConflict:
-			return protocol.NodeKey{}, false, server.ErrNodeKeyConflict
+			return protocol.NodeKey{}, server.ErrNodeKeyConflict
 		case scriptLimit:
-			return protocol.NodeKey{}, false, server.ErrDeviceLimit
+			return protocol.NodeKey{}, server.ErrDeviceLimit
 		case scriptRetry:
 		default:
-			return protocol.NodeKey{}, false, malformed("put device result")
+			return protocol.NodeKey{}, malformed("put device result")
 		}
 	}
-	return protocol.NodeKey{}, false, unavailable("put device", errors.New("node key kept changing"))
+	return protocol.NodeKey{}, unavailable("put device", errors.New("node key kept changing"))
 }
 
 // rebase returns a deadline in Redis time on the caller's clock: the caller's
@@ -595,32 +623,6 @@ func (s *redisStore) ListDevices(ctx context.Context, account server.AccountID, 
 	return result, nil
 }
 
-func (s *redisStore) DeleteDevice(ctx context.Context, ref server.DeviceRef) error {
-	for range storeAttempts {
-		expected, err := s.storedNodeKey(ctx, ref)
-		if err != nil {
-			return err
-		}
-		nk := devKey(ref)
-		if expected != "" {
-			nk = nkKeyHex(expected)
-		}
-		keys := append([]string{devKey(ref), nk, acctKey(ref.Account), regKey(ref)}, s.confKeys(ref)...)
-		res, err := withdrawDeviceScript.Run(ctx, s.client, keys, expected, encodeDeviceID(ref.Device)).Text()
-		if err != nil {
-			return unavailable("delete device", err)
-		}
-		switch res {
-		case scriptOK:
-			return nil
-		case scriptRetry:
-		default:
-			return malformed("delete device result")
-		}
-	}
-	return unavailable("delete device", errors.New("node key kept changing"))
-}
-
 // conditionalResult maps a GONE-or-OK script result to whether it wrote.
 func conditionalResult(op string, res string, err error) (bool, error) {
 	if err != nil {
@@ -686,13 +688,6 @@ func fencedResult(op string, res string, err error) error {
 	}
 }
 
-// fencedSet writes key with ttl, or deletes it when ttl is under a millisecond,
-// while the engine lease holds the store's fence.
-func (s *redisStore) fencedSet(ctx context.Context, op, key, value string, ttl time.Duration) error {
-	res, err := fencedSetScript.Run(ctx, s.client, []string{engineLeaseKey, key}, s.fence, value, ttl.Milliseconds()).Text()
-	return fencedResult(op, res, err)
-}
-
 // fencedDelete deletes keys while the engine lease holds the store's fence.
 func (s *redisStore) fencedDelete(ctx context.Context, op string, keys ...string) error {
 	res, err := fencedDeleteScript.Run(ctx, s.client, append([]string{engineLeaseKey}, keys...), s.fence).Text()
@@ -705,13 +700,88 @@ func (s *redisStore) PutHost(ctx context.Context, h server.HostEntry, now time.T
 	}
 	ttl := h.PresenceExpires.Sub(now)
 	if ttl.Milliseconds() <= 0 {
-		return s.fencedSet(ctx, "delete expired host", hostKey(h.Label), "", 0)
+		return s.fencedDelete(ctx, "delete expired host", hostKey(h.Label))
 	}
 	value, err := json.Marshal(storedHost{NodeKey: h.NodeKey, DiscoKey: h.DiscoKey, Endpoints: h.Endpoints, Origin: h.Origin, PresenceEndMS: h.PresenceExpires.UnixMilli()})
 	if err != nil {
 		return fmt.Errorf("encode host: %w", err)
 	}
-	return s.fencedSet(ctx, "put host", hostKey(h.Label), string(value), ttl)
+	for range storeAttempts {
+		claim, err := s.readHostClaim(ctx, h.Label, h.NodeKey)
+		if err != nil {
+			return err
+		}
+		res, err := putHostScript.Run(ctx, s.client, claim.keys,
+			s.fence, string(value), ttl.Milliseconds(), hex.EncodeToString(h.NodeKey[:]), claim.owner, claim.did, claim.others, claim.owned).Text()
+		if err == nil && res == scriptRetry {
+			continue
+		}
+		return fencedResult("put host", res, err)
+	}
+	return unavailable("put host", errors.New("the node key's holder kept changing"))
+}
+
+// hostClaim is what putHostScript needs to know about the holders of a key.
+type hostClaim struct {
+	keys          []string
+	owner, did    string
+	others, owned int
+}
+
+// readHostClaim reads who holds k beside host label and lays out the script's
+// KEYS for them.
+func (s *redisStore) readHostClaim(ctx context.Context, label string, k protocol.NodeKey) (hostClaim, error) {
+	claim := hostClaim{keys: []string{engineLeaseKey, hostKey(label), nkKey(k)}}
+	var others, hosts []string
+	for _, other := range s.labels {
+		if other != label {
+			others = append(others, other)
+			hosts = append(hosts, hostKey(other))
+			claim.keys = append(claim.keys, hostKey(other), confIndexKey(other))
+		}
+	}
+	claim.others = len(others)
+
+	owner, err := s.client.Get(ctx, nkKey(k)).Result()
+	if err != nil && !errors.Is(err, redis.Nil) {
+		return hostClaim{}, unavailable("read node key owner", err)
+	}
+	if owner != "" {
+		ref, err := parseOwner(owner)
+		if err != nil {
+			return hostClaim{}, malformed("node key owner")
+		}
+		owned := append([]string{devKey(ref), regKey(ref)}, s.confKeys(ref)...)
+		claim.owner, claim.did, claim.owned = owner, encodeDeviceID(ref.Device), len(owned)
+		claim.keys = append(append(claim.keys, acctKey(ref.Account)), owned...)
+	}
+	if len(others) == 0 {
+		return claim, nil
+	}
+
+	values, err := s.client.MGet(ctx, hosts...).Result()
+	if err != nil {
+		return hostClaim{}, unavailable("read hosts", err)
+	}
+	for i, v := range values {
+		raw, ok := v.(string)
+		if !ok {
+			continue
+		}
+		var stored storedHost
+		if err := json.Unmarshal([]byte(raw), &stored); err != nil {
+			return hostClaim{}, malformed("host")
+		}
+		if stored.NodeKey != k {
+			continue
+		}
+		members, err := s.client.ZRange(ctx, confIndexKey(others[i]), 0, -1).Result()
+		if err != nil {
+			return hostClaim{}, unavailable("read host confirmation index", err)
+		}
+		claim.keys = append(claim.keys, members...)
+	}
+	return claim, nil
 }
 
 // DeleteHost removes the host entry, then every confirmation that host wrote,
@@ -747,11 +817,7 @@ func (s *redisStore) Hosts(ctx context.Context, now time.Time) ([]server.HostEnt
 	if len(s.labels) == 0 {
 		return result, nil
 	}
-	keys := make([]string, len(s.labels))
-	for i, label := range s.labels {
-		keys[i] = hostKey(label)
-	}
-	values, err := s.client.MGet(ctx, keys...).Result()
+	values, err := s.client.MGet(ctx, s.hostKeys()...).Result()
 	if err != nil {
 		return nil, unavailable("read hosts", err)
 	}

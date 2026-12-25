@@ -15,6 +15,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/Silo-Server/silo-server/internal/auditmutation"
+	"github.com/Silo-Server/silo-server/internal/bandwidthprobe"
 	"github.com/Silo-Server/silo-server/internal/policy"
 )
 
@@ -306,6 +307,18 @@ type Registry struct {
 	sameOriginPaths         []string
 	routes                  map[routeKey]struct{}
 	publicCapabilitySchemas map[string]bool
+	// bandwidth is read through bandwidthLimiter.
+	bandwidth *bandwidthprobe.Limiter
+}
+
+// bandwidthLimiter is the one budget the bandwidth probe and the direct
+// connections' speed check draw on. Registration builds it on first use and
+// nothing registers later, so it needs no lock.
+func (reg *Registry) bandwidthLimiter() *bandwidthprobe.Limiter {
+	if reg.bandwidth == nil {
+		reg.bandwidth = bandwidthprobe.NewLimiter()
+	}
+	return reg.bandwidth
 }
 
 // Declared is what the registry recorded for one operation; the runtime

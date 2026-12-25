@@ -843,6 +843,8 @@ POST /api/v2/direct-connections/enrollment	non-media
 GET /api/v2/direct-connections/netmap	non-media
 POST /api/v2/direct-connections/registration	non-media
 GET /api/v2/direct-connections/signal	non-media
+GET /api/v2/direct-connections/speed-test/down	non-media
+GET /api/v2/direct-connections/speed-test/ping	non-media
 GET /api/v2/direct-download	media	transfer	viewer_egress	false	true
 HEAD /api/v2/direct-download	media	transfer	viewer_egress	false	true
 GET /api/v2/direct-download-proxy	media	transfer	viewer_egress	false	true
@@ -2137,6 +2139,8 @@ POST /api/v2/direct-connections/enrollment	non-media
 GET /api/v2/direct-connections/netmap	non-media
 POST /api/v2/direct-connections/registration	non-media
 GET /api/v2/direct-connections/signal	non-media
+GET /api/v2/direct-connections/speed-test/down	non-media
+GET /api/v2/direct-connections/speed-test/ping	non-media
 GET /api/v2/direct-download	media	transfer	viewer_egress	false	true
 HEAD /api/v2/direct-download	media	transfer	viewer_egress	false	true
 GET /api/v2/direct-download-proxy	media	transfer	viewer_egress	false	true
