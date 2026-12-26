@@ -334,14 +334,14 @@ verify-apiv2-web-types:
 # once contracts/api/v2/LOCKED exists no approval applies. The spec lint is
 # the internal/contractspec tests, which also run the seeded breaking fixture
 # through the tool so an upgrade that stops detecting it fails here.
-BASE_REF ?= origin/main
+BASE_REF ?= $(shell git remote get-url upstream >/dev/null 2>&1 && echo upstream/main || echo origin/main)
 verify-apiv2-contract:
 ifneq ($(CONTRACT_GO_TESTS),0)
 	@go test -count=1 ./internal/contractspec/ \
 		|| { echo "::error::$(APIV2_OPENAPI) fails the spec lint or the diff tool no longer detects the seeded breaking fixture"; exit 1; }
 endif
 	@tmp=$$(mktemp -d) && trap 'rm -rf "$$tmp"' EXIT && \
-		base=$$(git merge-base $(BASE_REF) HEAD) && \
+		base=$$(git merge-base "$(BASE_REF)" HEAD || { echo "::error::no merge base for BASE_REF=$(BASE_REF)" >&2; exit 1; }) && \
 		if git diff --quiet "$$base" -- $(APIV2_OPENAPI) 'contracts/api/v2/breaking-approvals*'; then \
 			echo "$(APIV2_OPENAPI) is unchanged; nothing to compare"; exit 0; \
 		fi && \

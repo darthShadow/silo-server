@@ -67,11 +67,11 @@ jobs:
             fi
           done <<< "$cache_ids"
 
-  # Select jobs with the tools from main even when a PR changes them.
-  # The Go and web jobs wait for this step.
+  # Select jobs with the tools from this workflow's commit, a PR's changes
+  # included. The Go and web jobs wait for this step.
   #
-  # The tools come from a sparse checkout of this workflow's own commit on
-  # main rather than `uses: Silo-Server/silo-server/...@main`, which downloads
+  # The tools come from a sparse checkout of this workflow's own commit
+  # rather than a remote action reference, which downloads
   # a tarball of the whole repository (about 290 MB) and took 15-20 s per job.
   # Pinning to job.workflow_sha gives every run, including a re-run, tools
   # from the same commit as its job list.
@@ -97,10 +97,10 @@ jobs:
       # After the PR checkout, which would otherwise clean it away, and
       # before any PR code runs.
       - &ci-tools
-        name: Check out the CI tools from main
+        name: Check out the CI tools
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: Silo-Server/silo-server
+          repository: ${{ github.repository }}
           ref: ${{ job.workflow_sha || 'refs/heads/main' }}
           path: .ci-tools
           fetch-depth: 1
@@ -446,6 +446,12 @@ jobs:
             go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_LINT_VERSION}"
           fi
 
+      # A rebased local-main can lose a push's previous commit, so lint the
+      # fork's own changes against upstream main.
+      - name: Fetch upstream main for the lint base
+        if: github.event_name != 'pull_request'
+        run: git fetch --no-tags https://github.com/Silo-Server/silo-server.git +refs/heads/main:refs/remotes/upstream/main
+
       - name: Run Go lint
         shell: bash
         env:
@@ -453,8 +459,8 @@ jobs:
           # limit applies to each Go process.
           GOGC: '200'
           GOMEMLIMIT: '10GiB'
-          LINT_BASE_REF: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'push' && github.event.before || format('origin/{0}', github.event.repository.default_branch) }}
-          LINT_BASE_MODE: ${{ github.event_name == 'pull_request' && 'pr-merge' || github.event_name == 'push' && 'revision' || 'merge-base' }}
+          LINT_BASE_REF: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || 'upstream/main' }}
+          LINT_BASE_MODE: ${{ github.event_name == 'pull_request' && 'pr-merge' || 'merge-base' }}
           LINT_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
         run: make -f .ci-tools/.github/actions/ci-tools/go-checks.mk lint
 
@@ -942,10 +948,10 @@ jobs:
     needs: [select, repo-checks, go-lint, go-contracts, go-test, web, web-test]
     runs-on: ubuntu-24.04
     steps:
-      - name: Check out the CI tools from main
+      - name: Check out the CI tools
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: Silo-Server/silo-server
+          repository: ${{ github.repository }}
           ref: ${{ job.workflow_sha || 'refs/heads/main' }}
           path: .ci-tools
           fetch-depth: 1

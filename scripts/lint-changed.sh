@@ -4,14 +4,15 @@
 #
 # Usage: scripts/lint-changed.sh [golangci-lint flags...]
 #
-# BASE_REF                   what to compare with; defaults to origin/main
+# BASE_REF                   what to compare with; defaults to upstream/main when
+#                            an upstream remote exists, otherwise origin/main
 # LINT_CHANGED_BASE_MODE     merge-base (default), revision for exactly BASE_REF
 #                            (a push's before SHA), or pr-merge for the first
 #                            parent of the merge commit CI tests
 # LINT_SHARD=index/total     lint one share of the packages
 set -euo pipefail
 
-base_ref=${BASE_REF:-origin/main}
+base_ref=${BASE_REF:-$(git remote get-url upstream >/dev/null 2>&1 && echo upstream/main || echo origin/main)}
 base_mode=${LINT_CHANGED_BASE_MODE:-merge-base}
 lint_shard=${LINT_SHARD:-all}
 

@@ -257,6 +257,10 @@ make verify-migrations              # BASE_REF=origin/<pr-base> when not main
 make verify-prometheus-rules        # when deploy/observability changes
 ```
 
+In a checkout with an `upstream` remote, the `BASE_REF` targets above and the
+pre-commit hook compare with `upstream/main`. There, use `upstream/<pr-base>`
+where the comments say `origin/<pr-base>`.
+
 The Web lint gate uses ESLint's bulk suppressions for existing findings.
 After fixing a suppressed finding, run `cd web && pnpm run lint:prune` and
 include the updated `eslint-suppressions.json` in the change.

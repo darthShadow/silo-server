@@ -93,16 +93,21 @@ if command -v golangci-lint >/dev/null 2>&1; then
 		# Developer-local workspaces are ignored by Git and absent from CI.
 		lint_env=(GOWORK=off)
 	fi
+	BASE_REF=${BASE_REF:-$(git remote get-url upstream >/dev/null 2>&1 && echo upstream/main || echo origin/main)}
 	if [[ "$cached" -eq 1 ]] && [[ -s "$scratch/unstaged" || -s "$scratch/untracked" ]]; then
 		# With the working tree differing from the commit, lint would pass a
 		# broken commit or block a good one, so refuse rather than guess.
 		printf '%s\n' "The working tree has unstaged or untracked files; the lint gate cannot check the commit as staged." >&2
 		printf '%s\n' "Stage them or move them aside (git stash push --keep-index --include-untracked) and commit again." >&2
 		failed=1
-	elif ! git rev-parse --verify --quiet "${BASE_REF:-origin/main}" >/dev/null; then
+	elif ! git rev-parse --verify --quiet "$BASE_REF" >/dev/null; then
 		# lint-changed.sh diffs against this ref; without it the lint output
 		# would not name the real cause.
-		printf '%s\n' "Cannot lint the commit: base ref '${BASE_REF:-origin/main}' is missing. Run: git fetch origin main (or set BASE_REF)." >&2
+		case $BASE_REF in
+			origin/main | upstream/main) hint="Run: git fetch ${BASE_REF%/main} main" ;;
+			*) hint="Fetch it" ;;
+		esac
+		printf '%s\n' "Cannot lint the commit: base ref '$BASE_REF' is missing. $hint (or set BASE_REF)." >&2
 		failed=1
 	elif ! env ${lint_env[@]+"${lint_env[@]}"} "$repo_root/scripts/lint-changed.sh"; then
 		# lint-changed.sh reports CI's changed-line findings for the touched

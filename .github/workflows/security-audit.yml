@@ -1,11 +1,9 @@
 name: Security audit
 
-# New advisories appear without a commit, so the scans run on a schedule
-# instead of holding up a push and the image build that follows it.
+# New advisories appear without a commit, so upstream runs these scans on a
+# schedule. The fork runs them only by hand.
 
 on:
-  schedule:
-    - cron: '23 4 * * *'
   workflow_dispatch:
 
 permissions:

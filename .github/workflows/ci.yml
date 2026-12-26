@@ -1,8 +1,10 @@
 name: CI
 
-# docker.yml runs the same checks on every push to main.
+# docker.yml runs the same checks on a manual run on local-main.
 on:
   pull_request:
+  push:
+    branches: [local-main]
   workflow_dispatch:
 
 concurrency:
@@ -20,4 +22,4 @@ jobs:
     permissions:
       actions: write
       contents: read
-    uses: Silo-Server/silo-server/.github/workflows/trusted-linux-ci.yml@main
+    uses: ./.github/workflows/trusted-linux-ci.yml
